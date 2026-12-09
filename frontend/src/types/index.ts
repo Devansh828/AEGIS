@@ -211,147 +211,103 @@ export interface WorkspaceProject {
   name: string;
   slug: string;
   description?: string | null;
-  business_owner_id?: string | null;
-  technical_owner_id?: string | null;
-  created_by: string;
+  created_by?: string | null;
   status: 'active' | 'archived';
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface WorkspaceApi {
   id: string;
   workspace_id: string;
-  project_id: string;
+  project_id?: string | null;
   name: string;
   base_url: string;
   provider?: string | null;
   category?: string | null;
   environment: WorkspaceEnvironment;
   custom_environment?: string | null;
-  owner_id?: string | null;
-  created_by: string;
+  project_name?: string | null;
+  created_by?: string | null;
   status: 'active' | 'archived';
   created_at: string;
-  updated_at: string;
-}
-
-export type WorkspacePolicyRule =
-  | 'https_required' | 'minimum_tls' | 'hsts_required' | 'csp_required'
-  | 'content_type_options_required' | 'minimum_score' | 'minimum_coverage'
-  | 'maximum_critical_findings' | 'certificate_expiry_days' | 'scan_frequency_days';
-
-export interface WorkspaceSecurityPolicy {
-  id: string;
-  workspace_id: string;
-  name: string;
-  description?: string | null;
-  rule_type: WorkspacePolicyRule;
-  configuration: Record<string, unknown>;
-  severity: 'low' | 'medium' | 'high' | 'critical';
-  enabled: boolean;
-  alert_on_violation: boolean;
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface WorkspaceNotification {
-  id: string;
-  workspace_id: string;
-  user_id: string;
-  event_type: 'finding.created' | 'policy.violation' | 'scan.failed';
-  title: string;
-  body: string;
-  resource_id?: string | null;
-  created_at: string;
-  read_at?: string | null;
-}
-
-export interface WorkspacePolicyEvaluation {
-  id: string; workspace_id: string; policy_id: string; scan_id: string;
-  outcome: 'compliant' | 'non_compliant' | 'not_applicable' | 'inconclusive';
-  reason: string; evidence: Record<string, unknown>; evaluated_at: string;
-}
-
-export interface WorkspaceAuditEvent {
-  id: string; workspace_id: string; actor_id?: string | null; action: string;
-  resource_type: string; resource_id?: string | null; occurred_at: string;
-  correlation_id?: string | null; metadata: Record<string, unknown>;
+  updated_at?: string;
 }
 
 export interface ScheduledWorkspaceScan {
-  id: string; api_id: string; name: string; url: string; cadence: 'daily' | 'weekly' | 'interval';
-  timezone: string; local_time: string; weekday?: number | null; interval_minutes?: number | null;
-  enabled: boolean; next_run_at: string; last_run_at?: string | null;
+  id: string;
+  api_id: string;
+  name: string;
+  url: string;
+  cadence: 'daily' | 'weekly' | 'interval';
+  timezone: string;
+  local_time: string;
+  weekday?: number | null;
+  interval_minutes?: number | null;
+  enabled: boolean;
+  next_run_at: string;
+  last_run_at?: string | null;
 }
 
 export interface ScheduledScanExecution {
-  id: string; scan_id: string; scheduled_for: string; status: string;
-  attempts: number; error?: string | null; started_at: string; finished_at?: string | null;
+  id: string;
+  scan_id: string;
+  scheduled_for: string;
+  status: string;
+  attempts: number;
+  error?: string | null;
+  started_at: string;
+  finished_at?: string | null;
 }
 
 export interface WorkspaceAnalyticsData {
   apis: { total: number; by_category: Record<string, number>; by_environment: Record<string, number> };
-  scans: { total: number; completed: number; failed: number; average_score: number | null; average_coverage: number | null; trend: Array<{ date: string; average_score: number | null; average_coverage: number | null; scans: number }> };
+  scans: {
+    total: number;
+    completed: number;
+    failed: number;
+    average_score: number | null;
+    average_coverage: number | null;
+    trend: Array<{ date: string; average_score: number | null; average_coverage: number | null; scans: number }>;
+  };
   findings: { total: number; by_severity: Record<string, number> };
-  incidents: { open: number; overdue: number; mean_time_to_remediate_hours: number | null };
-  policy: { evaluations: number; compliant: number; non_compliant: number; inconclusive: number; compliance_rate: number | null };
+  incidents: { open: number; total?: number; mean_time_to_remediate_hours: number | null };
+  policy: {
+    evaluations: number;
+    compliant: number;
+    non_compliant: number;
+    inconclusive: number;
+    compliance_rate: number | null;
+  };
   automation: { scheduled_runs: number; success_rate: number | null };
-  risk_acceptances: { total: number; approved: number; pending: number };
+  tasks?: { total: number; open: number; completed: number };
   data_limitations: string[];
+}
+
+export interface WorkspaceIncidentComment {
+  id: string;
+  author_id?: string | null;
+  author_email?: string | null;
+  body: string;
+  created_at: string;
 }
 
 export interface WorkspaceIncident {
   id: string;
   workspace_id: string;
-  project_id?: string | null;
   api_id?: string | null;
   related_scan_id?: string | null;
-  finding_ids: string[];
-  deduplication_key?: string | null;
   title: string;
   description?: string | null;
   severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
-  priority: 'low' | 'medium' | 'high' | 'critical';
   status: 'open' | 'acknowledged' | 'investigating' | 'remediation_in_progress' | 'resolved' | 'closed' | 'accepted_risk';
   assigned_to?: string | null;
-  created_by: string;
-  due_at?: string | null;
+  comments?: WorkspaceIncidentComment[];
   resolution_notes?: string | null;
-  evidence: Record<string, unknown>;
+  created_by?: string | null;
   resolved_at?: string | null;
   created_at: string;
-  updated_at: string;
-}
-
-export interface WorkspaceApproval {
-  id: string;
-  workspace_id: string;
-  request_type: 'risk_acceptance' | 'policy_exception' | 'incident_closure' | 'baseline_change' | 'integration_configuration';
-  resource_id?: string | null;
-  requester_id: string;
-  requested_action: string;
-  business_justification: string;
-  risk_description: string;
-  supporting_evidence: Record<string, unknown>;
-  approver_id?: string | null;
-  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired';
-  decision_notes?: string | null;
-  expires_at?: string | null;
-  decided_by?: string | null;
-  created_at: string;
-  decided_at?: string | null;
-}
-
-export interface WorkspaceMessage {
-  id: string;
-  workspace_id: string;
-  sender_id: string;
-  sender_email: string;
-  sender_name?: string | null;
-  content: string;
-  created_at: string;
+  updated_at?: string;
 }
 
 export interface WorkspaceTask {
@@ -363,10 +319,60 @@ export interface WorkspaceTask {
   priority: 'low' | 'medium' | 'high' | 'critical';
   assigned_to?: string | null;
   assigned_email?: string | null;
-  created_by: string;
+  created_by?: string | null;
   due_date?: string | null;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
+}
+
+export interface WorkspaceOnlineUser {
+  user_id: string;
+  email: string;
+  name: string;
+}
+
+export interface WorkspaceKeyEnvelope {
+  id: string;
+  key_version: number;
+  sender_user_id: string;
+  sender_public_key: string;
+  wrapped_key: string;
+  iv: string;
+}
+
+export interface WorkspaceMemberPublicKey {
+  user_id: string;
+  email: string;
+  name: string;
+  public_key: string;
+}
+
+export interface WorkspaceKeysResponse {
+  latest_key_version: number;
+  envelopes: WorkspaceKeyEnvelope[];
+  member_public_keys: WorkspaceMemberPublicKey[];
+  members_without_envelope: string[];
+}
+
+export interface WorkspaceMessage {
+  id: string;
+  workspace_id: string;
+  sender_id: string;
+  sender_email: string;
+  sender_name?: string | null;
+  content: string;
+  ciphertext?: string | null;
+  iv?: string | null;
+  key_version?: number;
+  encryption_alg?: string | null;
+  is_encrypted?: boolean;
+  decryption_failed?: boolean;
+  reply_to_id?: string | null;
+  reply_preview?: string | null;
+  reply_sender_name?: string | null;
+  delivered_to?: string[];
+  read_by?: string[];
+  created_at: string;
 }
 
 export interface HistoryResponse {
@@ -419,6 +425,24 @@ export interface ComparisonResult {
   note: string;
 }
 
+export interface AiStatus {
+  configured: boolean;
+  provider_type: 'azure_openai' | 'azure_foundry' | 'openai' | 'openai_compatible' | 'unconfigured';
+  endpoint_host: string | null;
+  model: string;
+  azure_api_version?: string | null;
+}
+
+export interface AiTestResult {
+  ok: boolean;
+  provider_type: string;
+  endpoint_host: string | null;
+  model: string;
+  azure_api_version?: string | null;
+  latency_ms: number;
+  reply: string;
+}
+
 export interface ApiCategoryResult {
   category: string;
   confidence: number;       // 0.0 – 1.0
@@ -452,7 +476,12 @@ export interface AlternativeApi {
   last_updated?: string | null;
   relevance_score: number;
   relevance_reason: string;
-  discovery_source?: 'local_catalogue' | 'live_directory' | 'official_documentation' | 'combined';
+  discovery_source?:
+    | 'local_catalogue'
+    | 'live_directory'
+    | 'official_documentation'
+    | 'ai_recommended'
+    | 'combined';
   metadata_verification_status?: string;
   relevance_confidence?: number | null;
   // Step 3 Real Security Scan fields
@@ -473,7 +502,12 @@ export interface AlternativesResponse {
   discovered_at?: string | null;
   source_summary: string;
   is_cached?: boolean;
-  discovery_source?: 'local_catalogue' | 'live_directory' | 'official_documentation' | 'combined';
+  discovery_source?:
+    | 'local_catalogue'
+    | 'live_directory'
+    | 'official_documentation'
+    | 'ai_recommended'
+    | 'combined';
   cache_status?: string;
   retrieved_at?: string | null;
   warnings?: string[];

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -27,7 +28,7 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.auth import UserContext, get_current_user_optional
+from app.api.auth import UserContext, get_current_user, get_current_user_optional
 from app.config import get_settings
 from app.database import get_db
 from app.models.finding import Finding
@@ -61,13 +62,26 @@ from app.security.workspace_authorization import (
     require_workspace_permission,
 )
 from app.services import history_service, openapi_service, operation_scan_service, report_service, scan_service
+from app.services.cache_service import cache
 from app.services.ai_security_service import AIUnavailable, explain_finding
+from app.services.ai_provider import (
+    AIProviderError,
+    ai_is_configured,
+    chat_completion_text,
+    get_ai_status_summary,
+)
 from app.services.api_category_service import (
     ALL_CATEGORIES,
+    ApiCategory,
     classify_api_from_result_json,
+    classify_api_with_ai,
+    get_all_categories,
+    get_category_catalog,
+    register_category_async,
+    sync_workspace_api_category,
     validate_manual_category,
 )
-from app.services.alternative_discovery_service import discover_alternatives
+from app.services.alternative_discovery_service import discover_alternatives, has_local_catalogue
 from app.services.visualization_service import (
     build_flow_graph,
     collect_latency_samples,
@@ -105,6 +119,48 @@ async def health_check(db: AsyncSession = Depends(get_db)):
     )
 
 
+@router.get("/ai/status", tags=["System"])
+async def ai_status():
+    """Return safe Azure AI / OpenAI configuration diagnostics (no secrets exposed)."""
+    return get_ai_status_summary()
+
+
+@router.post("/ai/test", tags=["System"])
+async def test_ai_connection(
+    user: UserContext = Depends(get_current_user),
+):
+    """Run a tiny authenticated connectivity check against the configured Azure/OpenAI model."""
+    summary = get_ai_status_summary()
+    if not summary["configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail="AI model is not configured. Set AI_PROVIDER_API_KEY, AI_PROVIDER_BASE_URL, and AI_MODEL in backend/.env.",
+        )
+
+    started = time.monotonic()
+    try:
+        reply = await chat_completion_text(
+            system_prompt="Respond briefly confirming connectivity in one short sentence.",
+            user_prompt="Reply with 'AEGIS Azure AI online' and confirm you can classify APIs.",
+            temperature=0.0,
+            max_tokens=40,
+            timeout=15.0,
+        )
+    except AIProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    latency_ms = round((time.monotonic() - started) * 1000, 1)
+    return {
+        "ok": True,
+        "provider_type": summary["provider_type"],
+        "endpoint_host": summary["endpoint_host"],
+        "model": summary["model"],
+        "azure_api_version": summary["azure_api_version"],
+        "latency_ms": latency_ms,
+        "reply": reply.strip()[:160],
+    }
+
+
 # ── Scans ───────────────────────────────────────────────────────────────────────
 
 @router.post("/scans", response_model=ScanOut, status_code=status.HTTP_202_ACCEPTED, tags=["Scans"])
@@ -129,19 +185,26 @@ async def create_scan(
     if request.workspace_id:
         if user is None:
             raise HTTPException(status_code=401, detail="Sign in before creating a workspace scan.")
-        await require_workspace_permission(request.workspace_id, user, Permission.RUN_SCAN)
+        await require_workspace_permission(request.workspace_id, user, Permission.RUN_SCAN, db=db)
+
+    rate_bucket = f"scan:{user.id if user else 'anon'}"
+    allowed, _ = await cache.check_rate_limit(rate_bucket, settings.scan_rate_limit_per_minute, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Scan rate limit exceeded. Please wait a minute before scanning again.")
 
     scan = Scan(
         id=str(uuid.uuid4()),
         url=validated_url,
         hostname=hostname,
         status="pending",
+        started_at=datetime.now(timezone.utc),
         user_id=user.id if user else None,
         user_email=user.email if user else None,
         workspace_id=request.workspace_id,
     )
-    async with db.begin():
-        db.add(scan)
+    db.add(scan)
+    await db.commit()
+    await cache.invalidate_scan_caches(scan.id, workspace_id=request.workspace_id)
 
     # Run scan in background
     background_tasks.add_task(scan_service.run_scan_in_new_session, scan.id, validated_url)
@@ -170,7 +233,12 @@ async def create_operation_scan(
     if request.workspace_id:
         if user is None:
             raise HTTPException(status_code=401, detail="Sign in before creating a workspace scan.")
-        await require_workspace_permission(request.workspace_id, user, Permission.RUN_SCAN)
+        await require_workspace_permission(request.workspace_id, user, Permission.RUN_SCAN, db=db)
+
+    rate_bucket = f"scan:{user.id if user else 'anon'}"
+    allowed, _ = await cache.check_rate_limit(rate_bucket, settings.scan_rate_limit_per_minute, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Scan rate limit exceeded. Please wait a minute before scanning again.")
 
     try:
         scan_id, validated_url, scan_kwargs = await operation_scan_service.create_operation_scan(
@@ -181,6 +249,8 @@ async def create_operation_scan(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+    await cache.invalidate_scan_caches(scan_id, workspace_id=request.workspace_id)
 
     # Dispatch scan pipeline in background
     background_tasks.add_task(
@@ -211,7 +281,7 @@ async def get_scan_history(
     if workspace_id and scope == "workspace":
         if user is None:
             raise HTTPException(status_code=401, detail="Sign in to view workspace scan history.")
-        await require_workspace_permission(workspace_id, user, Permission.VIEW)
+        await require_workspace_permission(workspace_id, user, Permission.VIEW, db=db)
     return await history_service.list_scans(
         db,
         limit=limit,
@@ -269,10 +339,21 @@ async def get_findings(
     user: Optional[UserContext] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_authorized_scan(scan_id, db, user)
+    scan = await get_authorized_scan(scan_id, db, user)
+    if scan.status == "completed":
+        cached = await cache.get_json(f"scan:findings:{scan_id}")
+        if cached is not None:
+            return [FindingOut(**item) for item in cached]
+
     result = await db.execute(select(Finding).where(Finding.scan_id == scan_id))
-    findings = result.scalars().all()
-    return [FindingOut.model_validate(f) for f in findings]
+    findings = [FindingOut.model_validate(f) for f in result.scalars().all()]
+    if scan.status == "completed":
+        await cache.set_json(
+            f"scan:findings:{scan_id}",
+            [item.model_dump(mode="json") for item in findings],
+            ttl_seconds=300,
+        )
+    return findings
 
 
 @router.get("/scans/{scan_id}/visualizations", response_model=VisualizationsOut, tags=["Scans"])
@@ -284,6 +365,11 @@ async def get_visualizations(
     scan = await get_authorized_scan(scan_id, db, user)
     if scan.status != "completed":
         raise HTTPException(status_code=409, detail="Scan has not completed yet.")
+
+    cached = await cache.get_json(f"scan:viz:{scan_id}")
+    if cached is not None:
+        return VisualizationsOut(**cached)
+
     if not scan.result_json:
         raise HTTPException(status_code=404, detail="Visualization data not available.")
 
@@ -293,11 +379,13 @@ async def get_visualizations(
         latency_data = viz.get("latency", {})
         flow_data = viz.get("flow", {})
         severity_data = viz.get("findings_by_severity", {})
-        return VisualizationsOut(
+        out = VisualizationsOut(
             latency=LatencyStats(**latency_data),
             flow=FlowGraph(**flow_data),
             findings_by_severity=FindingsBySeverity(**severity_data),
         )
+        await cache.set_json(f"scan:viz:{scan_id}", out.model_dump(mode="json"), ttl_seconds=600)
+        return out
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Could not parse visualization data: {exc}")
 
@@ -437,8 +525,17 @@ async def correct_api_category(
         }
 
     data["api_category"]["user_category"] = validated_cat
+    await register_category_async(validated_cat)
+    await sync_workspace_api_category(
+        db,
+        scan.workspace_id,
+        scan.url,
+        validated_cat,
+        overwrite=True,
+    )
 
     # Automatically refresh alternatives for the newly selected category
+    should_include_live = (not has_local_catalogue(validated_cat)) or ai_is_configured()
     try:
         new_alts = await discover_alternatives(
             target_url=scan.url,
@@ -447,7 +544,8 @@ async def correct_api_category(
             user_category=validated_cat,
             detected_signals=data["api_category"].get("matched_signals", []),
             operation_context=data.get("operation_context"),
-            include_live=False,
+            include_live=should_include_live,
+            refresh_live=not has_local_catalogue(validated_cat),
         )
         new_alts["scan_id"] = scan_id
         data["alternatives"] = new_alts
@@ -457,14 +555,123 @@ async def correct_api_category(
     # Persist the updated result_json
     scan.result_json = json.dumps(data)
     await db.commit()
+    await cache.invalidate_scan_caches(scan.id, workspace_id=scan.workspace_id)
+
+    return ApiCategoryResult(**data["api_category"])
+
+
+@router.post(
+    "/scans/{scan_id}/category/detect",
+    response_model=ApiCategoryResult,
+    tags=["Category"],
+)
+async def detect_api_category_with_ai(
+    scan_id: str,
+    user: Optional[UserContext] = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Re-run API categorization with the configured Azure / OpenAI model.
+    If the detected domain category is not in the existing catalog, register it
+    dynamically, sync matching workspace API entries, and refresh alternative APIs.
+    """
+    scan = await get_authorized_scan(scan_id, db, user, write=True)
+    if scan.status != "completed":
+        raise HTTPException(status_code=409, detail="AI categorization requires a completed scan.")
+    if not ai_is_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="No Azure/OpenAI model configured. Set AI_PROVIDER_API_KEY, AI_PROVIDER_BASE_URL, and AI_MODEL in backend/.env.",
+        )
+
+    data: dict = {}
+    if scan.result_json:
+        try:
+            data = json.loads(scan.result_json)
+        except Exception:
+            data = {}
+
+    available_cats = await get_all_categories(db)
+    try:
+        cat_result = await classify_api_with_ai(
+            scan.url,
+            result_json_dict=data,
+            available_categories=available_cats,
+            force_ai=True,
+            raise_on_ai_error=True,
+        )
+    except AIProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    data["api_category"] = {
+        "category": cat_result.category,
+        "confidence": cat_result.confidence,
+        "reason": cat_result.reason,
+        "detection_method": cat_result.detection_method,
+        "requires_user_confirmation": cat_result.requires_user_confirmation,
+        "matched_signals": cat_result.matched_signals,
+        "user_category": None,
+    }
+
+    await sync_workspace_api_category(
+        db,
+        scan.workspace_id,
+        scan.url,
+        cat_result.category,
+        overwrite=True,
+    )
+
+    if cat_result.category != ApiCategory.UNKNOWN:
+        try:
+            new_alts = await discover_alternatives(
+                target_url=scan.url,
+                target_hostname=scan.hostname,
+                category=cat_result.category,
+                user_category=None,
+                detected_signals=cat_result.matched_signals,
+                operation_context=data.get("operation_context"),
+                include_live=True,
+                refresh_live=True,
+            )
+            new_alts["scan_id"] = scan_id
+            data["alternatives"] = new_alts
+        except Exception:
+            data.pop("alternatives", None)
+    else:
+        data.pop("alternatives", None)
+
+    scan.result_json = json.dumps(data)
+    await db.commit()
+    await cache.invalidate_scan_caches(scan.id, workspace_id=scan.workspace_id)
 
     return ApiCategoryResult(**data["api_category"])
 
 
 @router.get("/categories", tags=["Category"])
-async def list_categories():
-    """Return all supported API category names for the manual correction dropdown."""
-    return {"categories": ALL_CATEGORIES}
+async def list_categories(db: AsyncSession = Depends(get_db)):
+    """Return built-in plus dynamically AI-detected and custom API category names."""
+    return await get_category_catalog(db)
+
+
+@router.post("/categories", tags=["Category"])
+async def create_category(
+    payload: ApiCategoryCorrection,
+    user: Optional[UserContext] = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+):
+    """Validate and dynamically register a new custom API category."""
+    try:
+        validated = validate_manual_category(payload.category)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    registered = await register_category_async(validated)
+    catalog = await get_category_catalog(db)
+    return {
+        "category": registered,
+        "categories": catalog["categories"],
+        "custom": catalog["custom"],
+    }
 
 
 # ── Alternative APIs ────────────────────────────────────────────────────────────
@@ -745,8 +952,18 @@ async def analyze_specification(
             return await openapi_service.analyze_url(url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Target server returned HTTP {exc.response.status_code} when fetching specification URL ({exc.request.url}).",
+            )
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Network error connecting to specification URL: {exc}",
+            )
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to fetch specification: {exc}")
+            raise HTTPException(status_code=422, detail=f"Failed to fetch specification: {exc}")
     elif file:
         content = await file.read()
         try:
@@ -754,6 +971,6 @@ async def analyze_specification(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to parse specification: {exc}")
+            raise HTTPException(status_code=422, detail=f"Failed to parse specification: {exc}")
     else:
         raise HTTPException(status_code=422, detail="Provide either a 'url' or a 'file'.")

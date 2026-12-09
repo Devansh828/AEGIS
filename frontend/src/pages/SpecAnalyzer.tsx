@@ -14,18 +14,17 @@ import {
   Layers,
   X,
 } from 'lucide-react';
-import { analyzeSpecUrl, analyzeSpecFile } from '../services/api';
+import { analyzeSpecUrl, analyzeSpecFile, getErrorMessage } from '../services/api';
 import type { SpecAnalysis, EndpointInfo } from '../types';
 import type { OperationScanLocationState } from './OperationScan';
 import { Button, MethodBadge, Badge } from '../components/ui';
+import WorkplaceTargetSelector from '../components/WorkplaceTargetSelector';
 import toast from 'react-hot-toast';
 
 const SAMPLE_SPECS = [
-  {
-    label: 'OpenAPI Petstore v3',
-    url: 'https://raw.githubusercontent.com/OAI/OpenAPI-Specification/main/examples/v3.0/petstore.json',
-  },
-  { label: 'Swagger Petstore v2', url: 'https://petstore.swagger.io/v2/swagger.json' },
+  { label: 'Swagger Petstore v2 (JSON)', url: 'https://petstore.swagger.io/v2/swagger.json' },
+  { label: 'Swagger Petstore v3 (JSON)', url: 'https://petstore3.swagger.io/api/v3/openapi.json' },
+  
 ];
 
 function EndpointRow({
@@ -177,7 +176,9 @@ export default function SpecAnalyzer() {
 
   const [activeTab, setActiveTab] = useState<'url' | 'file'>('url');
   const [url, setUrl] = useState('');
-  const [analysis, setAnalysis] = useState<SpecAnalysis | null>(null);
+  const [analysis, setAnalysis] = useState<SpecAnalysis | null>(
+    () => (location.state as { restoredAnalysis?: SpecAnalysis } | null)?.restoredAnalysis ?? null,
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -188,11 +189,10 @@ export default function SpecAnalyzer() {
 
   useEffect(() => {
     const state = location.state as { restoredAnalysis?: SpecAnalysis } | null;
-    if (state?.restoredAnalysis && !analysis) {
-      setAnalysis(state.restoredAnalysis);
+    if (state?.restoredAnalysis) {
       navigate(location.pathname, { replace: true, state: {} });
     }
-  }, [location.state, analysis, navigate, location.pathname]);
+  }, [location.state, navigate, location.pathname]);
 
   const handleUrlAnalyze = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -207,7 +207,7 @@ export default function SpecAnalyzer() {
       setAnalysis(result);
       toast.success(`Parsed ${result.total_endpoints} endpoints from schema!`);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to fetch specification';
+      const msg = getErrorMessage(err);
       setError(msg);
       toast.error(msg);
     } finally {
@@ -229,7 +229,7 @@ export default function SpecAnalyzer() {
       setAnalysis(result);
       toast.success(`Parsed ${result.total_endpoints} endpoints from ${file.name}`);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to parse specification';
+      const msg = getErrorMessage(err);
       setError(msg);
       toast.error(msg);
     } finally {
@@ -308,7 +308,12 @@ export default function SpecAnalyzer() {
         ) : null}
       </header>
 
-      <section aria-labelledby="ingest-heading" className="aegis-panel mt-6">
+      <WorkplaceTargetSelector
+        label="Which workplace are you working in?"
+        className="mt-5"
+      />
+
+      <section aria-labelledby="ingest-heading" className="aegis-panel mt-5">
         <div className="aegis-panel-head">
           <div className="flex min-w-0 items-center gap-2.5">
             <Layers className="h-4 w-4 text-forest" aria-hidden="true" />
@@ -320,13 +325,13 @@ export default function SpecAnalyzer() {
             </h2>
           </div>
 
-          <div role="group" aria-label="Specification source" className="flex border border-line-strong">
+          <div role="group" aria-label="Specification source" className="spec-tab-switcher flex items-center p-1 rounded-xl border border-line bg-elevated">
             <button
               type="button"
               aria-pressed={activeTab === 'url'}
               onClick={() => setActiveTab('url')}
-              className={`flex min-h-9 items-center px-2.5 font-mono text-[9.5px] uppercase tracking-[0.06em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] ${
-                activeTab === 'url' ? 'bg-ink text-canvas' : 'bg-paper text-muted hover:text-ink'
+              className={`flex min-h-8 items-center px-3.5 rounded-lg font-mono text-[11px] font-semibold tracking-wider transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest ${
+                activeTab === 'url' ? 'bg-paper text-ink shadow-xs border border-line' : 'text-muted hover:text-ink'
               }`}
             >
               Remote URL
@@ -335,8 +340,8 @@ export default function SpecAnalyzer() {
               type="button"
               aria-pressed={activeTab === 'file'}
               onClick={() => setActiveTab('file')}
-              className={`flex min-h-9 items-center border-l border-line-strong px-2.5 font-mono text-[9.5px] uppercase tracking-[0.06em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] ${
-                activeTab === 'file' ? 'bg-ink text-canvas' : 'bg-paper text-muted hover:text-ink'
+              className={`flex min-h-8 items-center px-3.5 rounded-lg font-mono text-[11px] font-semibold tracking-wider transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest ${
+                activeTab === 'file' ? 'bg-paper text-ink shadow-xs border border-line' : 'text-muted hover:text-ink'
               }`}
             >
               Upload file
@@ -387,7 +392,7 @@ export default function SpecAnalyzer() {
                     key={sample.url}
                     type="button"
                     onClick={() => setUrl(sample.url)}
-                    className="flex min-h-9 items-center border border-line bg-canvas px-2 font-mono text-[10px] text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
+                    className="flex min-h-8 items-center rounded-full border border-line bg-canvas px-3.5 font-mono text-[11px] font-medium text-muted transition-all hover:border-forest/50 hover:text-ink hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest"
                   >
                     {sample.label}
                   </button>
@@ -416,9 +421,14 @@ export default function SpecAnalyzer() {
                   </>
                 ) : null}
               </div>
+
+              <div className="rounded-lg border border-line bg-elevated/50 px-3.5 py-2.5 text-[11px] leading-relaxed text-muted">
+                <span className="font-semibold text-ink">Important: </span>
+                Provide the direct raw JSON or YAML schema URL (e.g. <code className="font-mono text-[10.5px] text-forest">/openapi.json</code>, <code className="font-mono text-[10.5px] text-forest">/v2/swagger.json</code>), not the interactive Swagger UI page (<code className="font-mono text-[10.5px] text-forest">/docs</code>). For local APIs running on <code className="font-mono text-[10.5px] text-forest">localhost</code>, use the <strong className="text-ink">Upload file</strong> tab above to safely import your schema.
+              </div>
             </form>
           ) : (
-            <div className="flex flex-col items-center justify-center border border-dashed border-line-strong bg-canvas px-6 py-10 text-center">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-canvas px-6 py-10 text-center">
               <Upload className="h-6 w-6 text-forest" aria-hidden="true" />
               <h3 className="mt-2.5 font-display text-[14px] font-semibold text-ink">
                 Upload OpenAPI JSON or YAML

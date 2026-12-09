@@ -1,5 +1,5 @@
 """
-app/models/user.py — SQLAlchemy model for users.
+app/models/user.py — SQLAlchemy model for users and optional E2EE identity backup.
 """
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     provider: Mapped[str] = mapped_column(String(32), default="local")
+    e2ee_public_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    e2ee_encrypted_backup: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

@@ -25,6 +25,7 @@ import { getScanHistory, compareScans } from '../services/api';
 import { parseApiTimestamp } from '../lib/dateTime';
 import type { ScanSummary, ComparisonResult } from '../types';
 import { Button, SeverityBadge, EmptyState, Spinner } from '../components/ui';
+import WorkplaceTargetSelector from '../components/WorkplaceTargetSelector';
 import toast from 'react-hot-toast';
 
 function ScoreChange({ change }: { change?: number }) {
@@ -78,7 +79,7 @@ export default function ScanHistory() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { currentWorkspace } = useWorkspace();
-  const [scope, setScope] = useState<'workspace' | 'my'>('workspace');
+  const scope: 'workspace' | 'my' = currentWorkspace ? 'workspace' : 'my';
   const [scans, setScans] = useState<ScanSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [myTotal, setMyTotal] = useState(0);
@@ -91,7 +92,7 @@ export default function ScanHistory() {
   const [isComparing, setIsComparing] = useState(false);
 
   const fetchScans = useCallback(
-    (currentScope: 'workspace' | 'my' = scope) => {
+    () => {
       if (!user) {
         setScans([]);
         setTotal(0);
@@ -101,11 +102,12 @@ export default function ScanHistory() {
         return;
       }
       setIsLoading(true);
+      const activeScope: 'workspace' | 'my' = currentWorkspace ? 'workspace' : 'my';
       getScanHistory(
         50,
         0,
-        currentScope,
-        currentScope === 'workspace' ? currentWorkspace?.id : undefined,
+        activeScope,
+        currentWorkspace ? currentWorkspace.id : undefined,
       )
         .then((r) => {
           setScans(r.scans);
@@ -116,12 +118,14 @@ export default function ScanHistory() {
         .catch(() => toast.error('Failed to load scan history'))
         .finally(() => setIsLoading(false));
     },
-    [user, currentWorkspace?.id, scope],
+    [user, currentWorkspace],
   );
 
   useEffect(() => {
-    fetchScans(scope);
-  }, [fetchScans, scope]);
+    setSelectedIds([]);
+    setComparison(null);
+    fetchScans();
+  }, [fetchScans]);
 
   const filtered = scans.filter((s) => {
     const matchesSearch =
@@ -178,14 +182,23 @@ export default function ScanHistory() {
 
           <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-line pt-3 font-mono text-[9.5px] uppercase tracking-[0.1em] text-muted">
             <span>
-              Entries <span className="tabular-nums text-ink">{total}</span>
+              Active view{' '}
+              <span className="text-ink">
+                {currentWorkspace ? `Workplace · ${currentWorkspace.name}` : 'Personal (Private)'}
+              </span>
             </span>
             <span>
-              Team <span className="tabular-nums text-ink">{workspaceTotal || 0}</span>
+              Visible entries <span className="tabular-nums text-ink">{total}</span>
             </span>
-            <span>
-              Personal <span className="tabular-nums text-ink">{myTotal}</span>
-            </span>
+            {currentWorkspace ? (
+              <span>
+                Workplace scans <span className="tabular-nums text-ink">{workspaceTotal || 0}</span>
+              </span>
+            ) : (
+              <span>
+                Personal scans <span className="tabular-nums text-ink">{myTotal}</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -202,67 +215,32 @@ export default function ScanHistory() {
 
       <section className="border-b border-line py-4" aria-label="Scope and retention">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="aegis-label mr-0.5">Retain in</span>
-            <div className="flex border border-line-strong" role="group" aria-label="History scope">
-              <button
-                type="button"
-                aria-pressed={scope === 'workspace'}
-                onClick={() => setScope('workspace')}
-                className={`flex min-h-9 items-center gap-1.5 px-3 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] ${
-                  scope === 'workspace' ? 'bg-ink text-canvas' : 'bg-paper text-muted hover:text-ink'
-                }`}
-              >
-                <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                Team
-                <span className={`tabular-nums ${scope === 'workspace' ? 'text-canvas/70' : 'text-muted'}`}>
-                  {workspaceTotal || (scope === 'workspace' ? total : 0)}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={scope === 'my'}
-                onClick={() => {
-                  if (!user) {
-                    toast('Sign in to view your private personal scans');
-                    return;
-                  }
-                  setScope('my');
-                }}
-                className={`flex min-h-9 items-center gap-1.5 border-l border-line-strong px-3 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] ${
-                  scope === 'my' ? 'bg-ink text-canvas' : 'bg-paper text-muted hover:text-ink'
-                }`}
-              >
-                <User className="h-3.5 w-3.5" aria-hidden="true" />
-                Personal
-                {user ? (
-                  <span className={`tabular-nums ${scope === 'my' ? 'text-canvas/70' : 'text-muted'}`}>
-                    {myTotal}
-                  </span>
-                ) : null}
-              </button>
-            </div>
-          </div>
+          <WorkplaceTargetSelector
+            label="Active audit ledger scope"
+            compact
+            className="flex-1"
+          />
 
           <p className="flex items-center gap-1.5 px-0.5 font-mono text-[9.5px] uppercase tracking-[0.08em] text-muted">
             <Shield className="h-3.5 w-3.5 text-forest" aria-hidden="true" />
             {scope === 'my'
-              ? 'Personal scans only'
-              : `Team scope · ${currentWorkspace?.name ?? 'Workspace'}`}
+              ? 'Personal scans only · Workplaces excluded'
+              : `${currentWorkspace?.name ?? 'Workplace'} only · Personal excluded`}
           </p>
         </div>
       </section>
 
       <div className="history-toolbar flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="aegis-input-shell max-w-md flex-1 gap-2.5 px-3">
+        <div className="aegis-input-shell w-full flex-1 gap-2.5 px-3 sm:max-w-md">
           <Search className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
           <label htmlFor="history-search" className="sr-only">
             Search scans by hostname or URL
           </label>
           <input
             id="history-search"
+            name="history-search"
             type="text"
-            placeholder="Search by hostname, path, or URL"
+            placeholder="Search hostname or URL"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="min-h-11 w-full bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-muted"
@@ -460,7 +438,7 @@ export default function ScanHistory() {
 
           <div className="aegis-panel hidden overflow-hidden md:block">
             <div className="overflow-x-auto">
-              <table className="aegis-table w-full text-left">
+              <table className="aegis-table w-full text-left [&_th]:!px-3 [&_td]:!px-3">
                 <caption className="sr-only">
                   Scan history. Select rows to compare two scans.
                 </caption>
@@ -501,21 +479,23 @@ export default function ScanHistory() {
                         }`}
                         onClick={() => toggleSelect(s.id)}
                       >
-                        <td className="px-3 text-center" onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelect(s.id)}
-                            aria-label={`Select ${s.hostname} for comparison`}
-                            className="h-4 w-4 accent-[var(--color-forest)]"
-                          />
+                        <td className="px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                          <label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center rounded-md hover:bg-elevated">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelect(s.id)}
+                              aria-label={`Select ${s.hostname} for comparison`}
+                              className="h-4 w-4 cursor-pointer accent-[var(--color-forest)]"
+                            />
+                          </label>
                         </td>
 
                         <td>
-                          <p className="max-w-[220px] truncate font-mono text-[11.5px] font-medium text-ink">
+                          <p className="max-w-[180px] truncate font-mono text-[11.5px] font-medium text-ink">
                             {s.hostname}
                           </p>
-                          <p className="max-w-[260px] truncate font-mono text-[10px] text-muted">
+                          <p className="max-w-[200px] truncate font-mono text-[10px] text-muted">
                             {s.url}
                           </p>
                         </td>

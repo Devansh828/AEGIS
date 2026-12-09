@@ -13,6 +13,7 @@ url_validation before being queried.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -21,6 +22,7 @@ import httpx
 from app.config import get_settings
 from app.schemas import TestResult
 from app.security.url_validation import validate_redirect_destination, URLValidationError
+from app.services.cache_service import cache
 
 MAX_POINTS = 25
 _VT_URL = "https://www.virustotal.com/api/v3/domains/{domain}"
@@ -29,10 +31,15 @@ _GSB_URL = "https://safebrowsing.googleapis.com/v4/threatMatches:find"
 
 
 async def _query_virustotal_domain(client: httpx.AsyncClient, domain: str) -> Dict[str, Any]:
-    """Query VT domain report. Returns result dict with status and raw data."""
+    """Query VT domain report (cached 30 min for definitive results)."""
     settings = get_settings()
     if not settings.virustotal_enabled:
         return {"status": "unavailable", "reason": "VirusTotal API key not configured."}
+
+    cache_key = f"rep:vt:{domain.lower()}"
+    cached = await cache.get_json(cache_key)
+    if isinstance(cached, dict) and cached.get("status"):
+        return cached
 
     try:
         resp = await client.get(
@@ -49,7 +56,7 @@ async def _query_virustotal_domain(client: httpx.AsyncClient, domain: str) -> Di
             undetected = stats.get("undetected", 0)
             total = malicious + suspicious + harmless + undetected
 
-            return {
+            result = {
                 "status": "threat" if malicious > 0 else ("suspicious" if suspicious > 0 else "clean"),
                 "malicious_votes": malicious,
                 "suspicious_votes": suspicious,
@@ -57,8 +64,12 @@ async def _query_virustotal_domain(client: httpx.AsyncClient, domain: str) -> Di
                 "total_engines": total,
                 "reputation": data.get("data", {}).get("attributes", {}).get("reputation", None),
             }
+            await cache.set_json(cache_key, result, ttl_seconds=1800)
+            return result
         elif resp.status_code == 404:
-            return {"status": "unknown", "reason": "Domain not found in VirusTotal database."}
+            result = {"status": "unknown", "reason": "Domain not found in VirusTotal database."}
+            await cache.set_json(cache_key, result, ttl_seconds=900)
+            return result
         elif resp.status_code == 429:
             return {"status": "unavailable", "reason": "VirusTotal rate limit exceeded."}
         else:
@@ -78,6 +89,12 @@ async def _query_google_safe_browsing(client: httpx.AsyncClient, urls: List[str]
     valid_urls = [u for u in urls if u and isinstance(u, str)]
     if not valid_urls:
         return {"status": "clean", "matches": []}
+
+    url_hash = hashlib.sha256("|".join(sorted(valid_urls)).encode("utf-8")).hexdigest()[:24]
+    cache_key = f"rep:gsb:{url_hash}"
+    cached = await cache.get_json(cache_key)
+    if isinstance(cached, dict) and cached.get("status"):
+        return cached
 
     try:
         payload = {
@@ -104,12 +121,16 @@ async def _query_google_safe_browsing(client: httpx.AsyncClient, urls: List[str]
             matches = data.get("matches", [])
             if matches:
                 threat_types = sorted(list({m.get("threatType") for m in matches if m.get("threatType")}))
-                return {
+                result = {
                     "status": "threat",
                     "matches": matches,
                     "threat_types": threat_types,
                 }
-            return {"status": "clean", "matches": []}
+                await cache.set_json(cache_key, result, ttl_seconds=1800)
+                return result
+            result = {"status": "clean", "matches": []}
+            await cache.set_json(cache_key, result, ttl_seconds=1800)
+            return result
         elif resp.status_code == 400:
             return {"status": "unavailable", "reason": "Google Safe Browsing invalid request format."}
         elif resp.status_code == 403:
@@ -171,9 +192,21 @@ async def run(
         earned = 0.0
 
     async with httpx.AsyncClient() as client:
+        vt_coro = _query_virustotal_domain(client, hostname) if settings.virustotal_enabled else None
+        urls_to_check = [url, f"https://{hostname}/", f"http://{hostname}/"]
+        gsb_coro = _query_google_safe_browsing(client, urls_to_check) if settings.safe_browsing_enabled else None
+
+        vt_result: Dict[str, Any] | None = None
+        gsb_result: Dict[str, Any] | None = None
+        if vt_coro and gsb_coro:
+            vt_result, gsb_result = await asyncio.gather(vt_coro, gsb_coro)
+        elif vt_coro:
+            vt_result = await vt_coro
+        elif gsb_coro:
+            gsb_result = await gsb_coro
+
         # ── 1. VirusTotal Domain Check ──────────────────────────────────────
-        if settings.virustotal_enabled:
-            vt_result = await _query_virustotal_domain(client, hostname)
+        if vt_result is not None:
             evidence["virustotal_domain_result"] = vt_result
 
             if vt_result["status"] == "threat":
@@ -236,9 +269,7 @@ async def run(
                 })
 
         # ── 2. Google Safe Browsing Check ───────────────────────────────────
-        if settings.safe_browsing_enabled:
-            urls_to_check = [url, f"https://{hostname}/", f"http://{hostname}/"]
-            gsb_result = await _query_google_safe_browsing(client, urls_to_check)
+        if gsb_result is not None:
             evidence["google_safe_browsing_result"] = gsb_result
 
             if gsb_result["status"] == "threat":

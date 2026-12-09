@@ -3,8 +3,8 @@ app/main.py — FastAPI application entry point.
 """
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import asyncio
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,10 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
 from app.api.auth_routes import router as auth_router
 from app.api.workspace_routes import router as workspace_router
-from app.config import get_settings
-from app.database import init_db
 from app.api.schedule_routes import router as schedule_router
 from app.api.analytics_routes import router as analytics_router
+from app.config import get_settings
+from app.database import init_db
+from app.services.cache_service import cache
 from app.services.schedule_service import scheduler_loop, stop_active_executions
 
 settings = get_settings()
@@ -23,7 +24,8 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize the database on startup."""
+    """Initialize the database, cache backend, and background schedule worker."""
+    await cache.init()
     await init_db()
     scheduler_task = asyncio.create_task(scheduler_loop())
     try:
@@ -35,6 +37,7 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
         await stop_active_executions()
+        await cache.close()
 
 
 app = FastAPI(

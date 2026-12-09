@@ -24,7 +24,7 @@ export function Toast({ message, tone = 'info', onDismiss, className = '' }: Toa
       <Icon className={`mt-0.5 h-5 w-5 shrink-0 ${toneStyles[tone].iconClass} ${tone === 'loading' ? 'animate-spin' : ''}`} aria-hidden={true} />
       <div className="min-w-0 flex-1 leading-relaxed">{message}</div>
       {onDismiss ? (
-        <button type="button" onClick={onDismiss} aria-label="Dismiss notification" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[12px] text-muted transition-colors hover:bg-elevated hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]">
+        <button type="button" onClick={onDismiss} aria-label="Dismiss notification" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] text-muted transition-colors hover:bg-elevated hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]">
           <X className="h-4 w-4" aria-hidden={true} />
         </button>
       ) : null}

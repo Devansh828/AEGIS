@@ -1,12 +1,12 @@
 """
-app/models/scan.py — ORM model for scan records.
+app/models/scan.py — ORM model for scan records (ad-hoc, OpenAPI operation, and scheduled runs).
 """
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, Integer, String, Text, Uuid, func
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -14,6 +14,16 @@ from app.database import Base
 
 class Scan(Base):
     __tablename__ = "scans"
+    __table_args__ = (
+        Index(
+            "uq_scans_schedule_slot",
+            "schedule_id",
+            "scheduled_for",
+            unique=True,
+            sqlite_where=text("schedule_id IS NOT NULL"),
+            postgresql_where=text("schedule_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False), primary_key=True, default=lambda: str(uuid.uuid4())
@@ -49,9 +59,16 @@ class Scan(Base):
 
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # User Ownership (Optional for guest scans, populated for authenticated users)
+    # User ownership (optional for guest scans, populated for authenticated users)
     user_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True, index=True)
     user_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
-    # Workspace / Team association (Optional)
+    # Workspace / Team association (optional)
     workspace_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True, index=True)
+
+    # Scheduled execution tracking (replaces separate scheduled_scan_executions table)
+    schedule_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("scheduled_scans.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    execution_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

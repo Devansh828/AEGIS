@@ -14,7 +14,7 @@ import json
 import uuid
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import yaml
@@ -69,7 +69,12 @@ def _safe_yaml_load(content: str) -> Any:
     return yaml.safe_load(content)
 
 
-def _parse_spec(data: Dict[str, Any], *, cache: bool = True) -> SpecAnalysisOut:
+def _parse_spec(
+    data: Dict[str, Any],
+    *,
+    cache: bool = True,
+    spec_url: Optional[str] = None,
+) -> SpecAnalysisOut:
     spec_id = str(uuid.uuid4())
 
     # Support OpenAPI 3.x and Swagger 2.x
@@ -81,11 +86,28 @@ def _parse_spec(data: Dict[str, Any], *, cache: bool = True) -> SpecAnalysisOut:
     base_url = None
     if "servers" in data:
         servers = data["servers"]
-        if servers:
-            base_url = servers[0].get("url")
+        if servers and isinstance(servers, list):
+            first_server = servers[0]
+            if isinstance(first_server, dict):
+                raw_url = first_server.get("url", "")
+                # Resolve template variables if present
+                server_vars = first_server.get("variables", {})
+                if isinstance(server_vars, dict):
+                    for var_name, var_info in server_vars.items():
+                        if isinstance(var_info, dict) and "default" in var_info:
+                            raw_url = raw_url.replace(f"{{{var_name}}}", str(var_info["default"]))
+                base_url = raw_url
     elif "host" in data:
         scheme = (data.get("schemes") or ["https"])[0]
         base_url = f"{scheme}://{data['host']}{data.get('basePath', '')}"
+
+    # If base_url is relative and we have a spec_url, resolve it against spec_url
+    if spec_url:
+        if not base_url:
+            parsed_spec = urlparse(spec_url)
+            base_url = f"{parsed_spec.scheme}://{parsed_spec.netloc}"
+        elif not (base_url.startswith("http://") or base_url.startswith("https://")):
+            base_url = urljoin(spec_url, base_url)
 
     # Global auth schemes
     auth_schemes: List[str] = []
@@ -114,24 +136,44 @@ def _parse_spec(data: Dict[str, Any], *, cache: bool = True) -> SpecAnalysisOut:
             # Extract auth for this operation
             op_security = operation.get("security", data.get("security", []))
             op_auth = []
-            for sec_req in (op_security or []):
-                op_auth.extend(sec_req.keys())
+            if isinstance(op_security, list):
+                for sec_req in op_security:
+                    if isinstance(sec_req, dict):
+                        op_auth.extend(sec_req.keys())
 
             # Responses
-            responses = {
-                str(code): {
-                    "description": resp.get("description", ""),
-                }
-                for code, resp in (operation.get("responses") or {}).items()
-            }
+            raw_responses = operation.get("responses")
+            responses: Dict[str, Any] = {}
+            if isinstance(raw_responses, dict):
+                for code, resp in raw_responses.items():
+                    if isinstance(resp, dict):
+                        responses[str(code)] = {
+                            "description": resp.get("description", "") or "",
+                        }
+                    else:
+                        responses[str(code)] = {
+                            "description": str(resp),
+                        }
+
+            # Parameters
+            raw_params = operation.get("parameters")
+            safe_params: List[Dict[str, Any]] = (
+                [p for p in raw_params if isinstance(p, dict)]
+                if isinstance(raw_params, list)
+                else []
+            )
+
+            # Request body
+            raw_body = operation.get("requestBody")
+            safe_body = raw_body if isinstance(raw_body, dict) else None
 
             endpoints.append(EndpointInfo(
                 path=path,
                 method=method.upper(),
                 summary=operation.get("summary"),
                 description=operation.get("description"),
-                parameters=operation.get("parameters", []),
-                request_body=operation.get("requestBody"),
+                parameters=safe_params,
+                request_body=safe_body,
                 responses=responses,
                 auth_schemes=op_auth or auth_schemes,
                 deprecated=deprecated,
@@ -152,19 +194,35 @@ def _parse_spec(data: Dict[str, Any], *, cache: bool = True) -> SpecAnalysisOut:
     return analysis
 
 
+def _normalize_spec_url(url: str) -> str:
+    """Normalize common URL formats, such as GitHub web blob URLs to raw files."""
+    cleaned = url.strip()
+    if "github.com" in cleaned and "/blob/" in cleaned:
+        cleaned = cleaned.replace("github.com", "raw.githubusercontent.com").replace("/blob/", "/")
+    return cleaned
+
+
 async def analyze_url(spec_url: str) -> SpecAnalysisOut:
     """Fetch a remote OpenAPI spec URL after SSRF validation."""
+    normalized_url = _normalize_spec_url(spec_url)
     try:
-        resolve_and_validate(spec_url)
+        resolve_and_validate(normalized_url)
     except URLValidationError as exc:
+        err_str = str(exc).lower()
+        if any(term in err_str for term in ["loopback", "private", "disallowed ip", "reserved"]):
+            raise ValueError(
+                f"Spec URL rejected: {exc}. "
+                "Localhost and private network URLs cannot be fetched directly via URL due to SSRF defenses. "
+                "To test a local API, switch to the 'Upload file' tab and upload your OpenAPI JSON or YAML schema file directly."
+            ) from exc
         raise ValueError(f"Spec URL rejected: {exc}") from exc
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        resp = await client.get(spec_url)
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+        resp = await client.get(normalized_url)
         resp.raise_for_status()
         content = resp.content[:_MAX_SPEC_BYTES].decode("utf-8", errors="replace")
 
-    return _parse_from_text(content, spec_url)
+    return _parse_from_text(content, normalized_url)
 
 
 def analyze_upload(content: bytes, filename: str) -> SpecAnalysisOut:
@@ -177,6 +235,18 @@ def analyze_upload(content: bytes, filename: str) -> SpecAnalysisOut:
 
 def _parse_from_text(text: str, source: str) -> SpecAnalysisOut:  # noqa: D401
     """Parse JSON or YAML spec text."""
+    trimmed = text.strip()
+    if (
+        trimmed.startswith("<!DOCTYPE")
+        or trimmed.startswith("<html")
+        or "<html" in trimmed[:300].lower()
+    ):
+        raise ValueError(
+            "The URL returned an HTML page (like a Swagger UI or interactive documentation page) "
+            "rather than a raw JSON or YAML OpenAPI specification. "
+            "Please provide the direct schema endpoint (e.g. ending in /openapi.json, /swagger.json, or /api-docs)."
+        )
+
     data: Any
     if source.endswith(".yaml") or source.endswith(".yml"):
         data = _safe_yaml_load(text)
@@ -190,4 +260,5 @@ def _parse_from_text(text: str, source: str) -> SpecAnalysisOut:  # noqa: D401
     if not isinstance(data, dict):
         raise ValueError("Specification could not be parsed as a JSON or YAML object.")
 
-    return _parse_spec(data)
+    spec_url = source if source.startswith("http://") or source.startswith("https://") else None
+    return _parse_spec(data, spec_url=spec_url)

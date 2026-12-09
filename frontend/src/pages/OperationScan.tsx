@@ -19,9 +19,10 @@ import {
 
 import type { EndpointInfo, OperationContext, OperationScanRequest, Scan, SpecAnalysis } from '../types';
 import { useWorkspace } from '../contexts/WorkspaceContext';
-import { getScan, getErrorMessage, scanOperation, getReportUrl } from '../services/api';
+import { downloadReport, getScan, getErrorMessage, scanOperation } from '../services/api';
 import ScoreCard from '../components/ScoreCard';
 import TestResultCard from '../components/TestResultCard';
+import WorkplaceTargetSelector from '../components/WorkplaceTargetSelector';
 import { Button, MethodBadge, Badge } from '../components/ui';
 
 const POLL_INTERVAL_MS = 1500;
@@ -157,6 +158,7 @@ function OperationScanInner({ state }: { state: OperationScanLocationState }) {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState('');
   const [scan, setScan] = useState<Scan | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [operationContext, setOperationContext] = useState<OperationContext | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollCount = useRef(0);
@@ -255,6 +257,18 @@ function OperationScanInner({ state }: { state: OperationScanLocationState }) {
     }
   };
 
+  const handleDownloadReport = async () => {
+    if (!scan) return;
+    try {
+      setDownloadingPdf(true);
+      await downloadReport(scan.id, `aegis-operation-${scan.id.slice(0, 8)}.pdf`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   const resultJson = scan?.result_json;
   const testResults = useMemo(() => {
     if (!resultJson) return null;
@@ -288,11 +302,16 @@ function OperationScanInner({ state }: { state: OperationScanLocationState }) {
 
         <div className="flex shrink-0 items-center gap-1.5 border border-line-strong bg-forest/8 px-2.5 py-1.5 font-mono text-[9.5px] uppercase tracking-[0.08em] text-forest">
           <ShieldCheck size={13} aria-hidden="true" />
-          Isolated probe mode
+          {currentWorkspace ? `Workplace: ${currentWorkspace.name}` : 'Personal (Private)'}
         </div>
       </header>
 
-      <section className="aegis-panel mt-6" aria-labelledby="target-operation">
+      <WorkplaceTargetSelector
+        label="Which workplace are you working in?"
+        className="mt-5"
+      />
+
+      <section className="aegis-panel mt-5" aria-labelledby="target-operation">
         <div className="aegis-panel-head">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="aegis-index">01</span>
@@ -344,13 +363,14 @@ function OperationScanInner({ state }: { state: OperationScanLocationState }) {
                 placeholder="https://api.example.com"
                 className={`min-h-12 w-full border bg-canvas px-3 font-mono text-[12.5px] text-ink outline-none transition-colors placeholder:text-muted ${
                   baseUrlError
-                    ? 'border-high/60 focus:border-high'
+                    ? 'border-critical/60 focus:border-critical'
                     : 'border-line-strong focus:border-forest'
                 }`}
                 aria-invalid={Boolean(baseUrlError)}
+                aria-describedby={baseUrlError ? 'base-url-error' : undefined}
               />
               {baseUrlError ? (
-                <p className="flex items-center gap-1.5 pt-0.5 font-mono text-[10px] text-high">
+                <p id="base-url-error" role="alert" className="flex items-center gap-1.5 pt-0.5 font-mono text-[10px] text-critical">
                   <AlertTriangle size={12} aria-hidden="true" /> {baseUrlError}
                 </p>
               ) : (
@@ -492,9 +512,10 @@ function OperationScanInner({ state }: { state: OperationScanLocationState }) {
                 rows={4}
                 className="w-full resize-y border border-line-strong bg-canvas px-3 py-2 font-mono text-[11.5px] text-ink outline-none transition-colors placeholder:text-muted focus:border-forest"
                 aria-invalid={Boolean(bodyError)}
+                aria-describedby={bodyError ? 'request-body-error' : undefined}
               />
               {bodyError ? (
-                <p className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-critical">
+                <p id="request-body-error" role="alert" className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-critical">
                   <AlertTriangle size={12} aria-hidden="true" /> {bodyError}
                 </p>
               ) : null}
@@ -621,21 +642,57 @@ function OperationScanInner({ state }: { state: OperationScanLocationState }) {
       ) : null}
 
       {scanning && scan ? (
-        <div
-          className="aegis-reveal mt-4 flex items-center gap-3.5 border border-line-strong bg-canvas px-4 py-4"
+        <section
+          className="aegis-panel aegis-reveal mt-4 border-line-strong"
           aria-live="polite"
           aria-busy="true"
+          aria-label="Scan in progress"
         >
-          <Loader2 className="h-6 w-6 shrink-0 animate-spin text-forest" aria-hidden="true" />
-          <div>
-            <p className="font-display text-[13px] font-semibold text-ink">
-              Analyzing operation observable signals
-            </p>
-            <p className="mt-0.5 text-[11.5px] text-muted">
+          <div className="aegis-panel-head">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-canvas">
+                <Loader2 className="h-4 w-4 animate-spin text-forest" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="aegis-eyebrow">Live / probe</p>
+                <p className="mt-0.5 font-display text-[13px] font-semibold text-ink">
+                  Analyzing operation observable signals
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant="cyan" size="xs" pulse>
+                Running
+              </Badge>
+            </div>
+          </div>
+          <div className="p-4 sm:p-5 pb-7">
+            <p className="text-[11.5px] text-muted">
               Probing TLS parameters, security headers, server banners, and threat intelligence.
             </p>
+            <ol className="traceflow-pipeline mt-4 grid gap-3 sm:grid-cols-4">
+              {[
+                { n: '01', title: 'Transport / TLS' },
+                { n: '02', title: 'Policy / headers' },
+                { n: '03', title: 'Disclosure / leakage' },
+                { n: '04', title: 'Intel / reputation' },
+              ].map((stage) => (
+                <li key={stage.n} className="flex flex-col justify-between gap-3 rounded-xl border border-line bg-canvas p-3.5 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] font-bold text-forest">{stage.n}</span>
+                    <span className="h-2 w-2 rounded-full bg-forest animate-pulse" aria-hidden="true" />
+                  </div>
+                  <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-ink">
+                    {stage.title}
+                  </span>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-line">
+                    <div className="h-full w-3/4 rounded-full bg-forest animate-pulse" />
+                  </div>
+                </li>
+              ))}
+            </ol>
           </div>
-        </div>
+        </section>
       ) : null}
 
       {scan?.status === 'completed' ? (
@@ -675,14 +732,15 @@ function OperationScanInner({ state }: { state: OperationScanLocationState }) {
                 </span>
               ) : null}
             </div>
-            <a
-              href={getReportUrl(scan.id)}
-              download
-              className="aegis-secondary-action"
+            <button
+              type="button"
+              disabled={downloadingPdf}
+              onClick={handleDownloadReport}
+              className="aegis-secondary-action disabled:opacity-60"
             >
               <Download size={13} aria-hidden="true" />
-              <span>Download PDF report</span>
-            </a>
+              <span>{downloadingPdf ? 'Exporting PDF…' : 'Download PDF report'}</span>
+            </button>
           </div>
         </div>
       ) : null}

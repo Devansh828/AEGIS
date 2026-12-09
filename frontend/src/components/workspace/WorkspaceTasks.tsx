@@ -1,443 +1,414 @@
-// src/components/workspace/WorkspaceTasks.tsx — Task assignment & management
-import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Trash2, Calendar, User, CheckSquare } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Calendar, CheckCircle2, ClipboardList, Plus, Trash2, User } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import {
-  fetchWorkspaceTasks,
   createWorkspaceTask,
-  updateWorkspaceTaskStatus,
   deleteWorkspaceTask,
+  explainWorkspaceError,
+  fetchWorkspaceTasks,
   subscribeToWorkspaceTasks,
+  updateWorkspaceTaskStatus,
 } from '../../services/workspaceService';
 import type { WorkspaceTask } from '../../types';
-import { Button, Badge, Modal, Spinner } from '../ui';
-import toast from 'react-hot-toast';
+import { Badge, Button, EmptyState, Spinner } from '../ui';
+
+const TASK_STATUSES: WorkspaceTask['status'][] = ['todo', 'in_progress', 'completed', 'cancelled'];
+const TASK_PRIORITIES: WorkspaceTask['priority'][] = ['low', 'medium', 'high', 'critical'];
+
+const labelize = (value: string) => value.replaceAll('_', ' ');
+
+const PRIORITY_BADGE_MAP: Record<WorkspaceTask['priority'], 'critical' | 'high' | 'medium' | 'low'> = {
+  critical: 'critical',
+  high: 'high',
+  medium: 'medium',
+  low: 'low',
+};
 
 export default function WorkspaceTasks() {
   const { user } = useAuth();
-  const { currentWorkspace, members, isOwnerOrAdmin } = useWorkspace();
+  const { currentWorkspace, members } = useWorkspace();
   const [tasks, setTasks] = useState<WorkspaceTask[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'todo' | 'in_progress' | 'completed'>('all');
-  const [onlyMine, setOnlyMine] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | WorkspaceTask['status']>('all');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | WorkspaceTask['priority']>('all');
 
-  // Create Task Modal state
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [taskTitle, setTaskTitle] = useState('');
-  const [taskDesc, setTaskDesc] = useState('');
-  const [taskPriority, setTaskPriority] = useState<'low' | 'medium' | 'high' | 'critical'>('medium');
-  const [taskAssignee, setTaskAssignee] = useState<string>(''); // member email
-  const [taskDueDate, setTaskDueDate] = useState<string>('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [priority, setPriority] = useState<WorkspaceTask['priority']>('medium');
+  const [assignedTo, setAssignedTo] = useState('');
+  const [dueDate, setDueDate] = useState('');
 
-  const loadTasks = useCallback(async () => {
-    if (!currentWorkspace?.id) {
+  const currentUserRole = currentWorkspace?.role;
+  const canModifyTasks =
+    currentWorkspace?.owner_id === user?.id ||
+    currentUserRole === 'owner' ||
+    currentUserRole === 'admin' ||
+    currentUserRole === 'security_analyst' ||
+    currentUserRole === 'developer';
+
+  const activeMembers = useMemo(
+    () => members.filter((m) => m.status === 'active'),
+    [members],
+  );
+
+  const reload = useCallback(async () => {
+    if (!currentWorkspace) {
       setTasks([]);
-      setIsLoading(false);
       return;
     }
+    setLoading(true);
     try {
-      const data = await fetchWorkspaceTasks(currentWorkspace.id);
-      setTasks(data);
-    } catch (err) {
-      console.warn('Error loading tasks:', err);
+      setTasks(await fetchWorkspaceTasks(currentWorkspace.id));
+    } catch (error) {
+      toast.error(explainWorkspaceError(error));
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
-  }, [currentWorkspace?.id]);
+  }, [currentWorkspace]);
 
   useEffect(() => {
-    loadTasks();
-    if (!currentWorkspace?.id) return;
+    void reload();
+  }, [reload]);
 
-    const unsubscribe = subscribeToWorkspaceTasks(currentWorkspace.id, () => {
-      loadTasks();
+  useEffect(() => {
+    if (!currentWorkspace) return;
+    return subscribeToWorkspaceTasks(currentWorkspace.id, () => {
+      void fetchWorkspaceTasks(currentWorkspace.id)
+        .then(setTasks)
+        .catch(() => {});
     });
+  }, [currentWorkspace]);
 
-    return () => {
-      unsubscribe();
-    };
-  }, [currentWorkspace?.id, loadTasks]);
-
-  const handleCreateTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!taskTitle.trim() || !currentWorkspace?.id) {
+  const handleCreateTask = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!currentWorkspace || submitting) return;
+    if (!title.trim()) {
       toast.error('Task title is required.');
       return;
     }
 
-    setIsSubmitting(true);
+    const selectedMember = activeMembers.find(
+      (m) => (m.user_id && m.user_id === assignedTo) || m.email === assignedTo,
+    );
+
+    setSubmitting(true);
     try {
-      const selectedMember = members.find((m) => m.email === taskAssignee);
       await createWorkspaceTask({
         workspaceId: currentWorkspace.id,
-        title: taskTitle.trim(),
-        description: taskDesc.trim() || undefined,
-        priority: taskPriority,
+        title: title.trim(),
+        description: description.trim() || undefined,
+        priority,
         assignedTo: selectedMember?.user_id || undefined,
-        assignedEmail: taskAssignee || undefined,
-        dueDate: taskDueDate ? new Date(taskDueDate).toISOString() : undefined,
+        assignedEmail: selectedMember?.email || undefined,
+        dueDate: dueDate || undefined,
       });
-
-      toast.success('Task created & assigned!');
-      setTaskTitle('');
-      setTaskDesc('');
-      setTaskPriority('medium');
-      setTaskAssignee('');
-      setTaskDueDate('');
-      setIsCreateOpen(false);
-      await loadTasks();
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : 'Failed to create task';
-      toast.error(errorMsg);
+      setTitle('');
+      setDescription('');
+      setPriority('medium');
+      setAssignedTo('');
+      setDueDate('');
+      toast.success('Task created.');
+      await reload();
+    } catch (error) {
+      toast.error(explainWorkspaceError(error));
     } finally {
-      setIsSubmitting(false);
+      setSubmitting(false);
     }
   };
 
-  const handleStatusChange = async (
-    taskId: string,
-    nextStatus: 'todo' | 'in_progress' | 'completed' | 'cancelled'
-  ) => {
+  const handleStatusChange = async (taskId: string, nextStatus: WorkspaceTask['status']) => {
+    if (!currentWorkspace) return;
     try {
-      await updateWorkspaceTaskStatus(taskId, nextStatus);
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === taskId ? { ...t, status: nextStatus, updated_at: new Date().toISOString() } : t
-        )
-      );
-      toast.success(`Task status updated to ${nextStatus.replace('_', ' ')}`);
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : 'Failed to update task status';
-      toast.error(errorMsg);
+      const updated = await updateWorkspaceTaskStatus(currentWorkspace.id, taskId, nextStatus);
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      toast.success(`Task marked ${labelize(nextStatus)}.`);
+    } catch (error) {
+      toast.error(explainWorkspaceError(error));
     }
   };
 
-  const handleDeleteTask = async (taskId: string) => {
-    if (!confirm('Are you sure you want to delete this task?')) return;
+  const handleDeleteTask = async (taskId: string, taskTitle: string) => {
+    if (!currentWorkspace) return;
+    if (!confirm(`Delete task "${taskTitle}"?`)) return;
     try {
-      await deleteWorkspaceTask(taskId);
+      await deleteWorkspaceTask(currentWorkspace.id, taskId);
       setTasks((prev) => prev.filter((t) => t.id !== taskId));
-      toast.success('Task deleted');
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : 'Failed to delete task';
-      toast.error(errorMsg);
+      toast.success('Task deleted.');
+    } catch (error) {
+      toast.error(explainWorkspaceError(error));
     }
   };
 
-  const filteredTasks = tasks.filter((t) => {
-    if (statusFilter !== 'all' && t.status !== statusFilter) return false;
-    if (onlyMine) {
-      const isAssignedToMe =
-        (t.assigned_to && t.assigned_to === user?.id) ||
-        (t.assigned_email && user?.email && t.assigned_email.toLowerCase() === user.email.toLowerCase());
-      if (!isAssignedToMe) return false;
-    }
-    return true;
-  });
+  const filteredTasks = useMemo(
+    () =>
+      tasks.filter((task) => {
+        if (statusFilter !== 'all' && task.status !== statusFilter) return false;
+        if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
+        return true;
+      }),
+    [tasks, statusFilter, priorityFilter],
+  );
 
-  const todoCount = tasks.filter((t) => t.status === 'todo').length;
-  const inProgressCount = tasks.filter((t) => t.status === 'in_progress').length;
-  const completedCount = tasks.filter((t) => t.status === 'completed').length;
+  const openCount = useMemo(
+    () => tasks.filter((t) => t.status === 'todo' || t.status === 'in_progress').length,
+    [tasks],
+  );
+  const completedCount = useMemo(
+    () => tasks.filter((t) => t.status === 'completed').length,
+    [tasks],
+  );
 
-  const priorityStyles: Record<string, { label: string; badgeVariant: 'critical' | 'high' | 'medium' | 'outline' }> = {
-    critical: { label: 'CRITICAL', badgeVariant: 'critical' },
-    high: { label: 'HIGH', badgeVariant: 'high' },
-    medium: { label: 'MEDIUM', badgeVariant: 'medium' },
-    low: { label: 'LOW', badgeVariant: 'outline' },
-  };
-
-  const counters = [
-    { label: 'To do', value: todoCount, tone: 'text-ink' },
-    { label: 'In progress', value: inProgressCount, tone: 'text-high' },
-    { label: 'Completed', value: completedCount, tone: 'text-safe' },
-  ];
+  if (!currentWorkspace) return null;
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-stretch sm:justify-between">
-        <dl className="grid w-full grid-cols-3 divide-x divide-line border border-line bg-canvas sm:w-auto">
-          {counters.map((counter) => (
-            <div key={counter.label} className="px-3.5 py-2.5">
-              <dt className="font-mono text-[9px] uppercase tracking-[0.12em] text-muted">
-                {counter.label}
-              </dt>
-              <dd className={`mt-1 font-mono text-[18px] font-semibold leading-none tabular-nums ${counter.tone}`}>
-                {counter.value}
-              </dd>
+      {canModifyTasks ? (
+        <section className="aegis-panel overflow-hidden" aria-label="Create workspace task">
+          <div className="aegis-panel-head">
+            <div className="flex items-center gap-2.5">
+              <ClipboardList className="h-4 w-4 text-forest" aria-hidden="true" />
+              <h2 className="font-display text-[14px] font-semibold text-ink">Assign remediation task</h2>
             </div>
-          ))}
-        </dl>
-
-        <Button
-          variant="primary"
-          size="md"
-          onClick={() => setIsCreateOpen(true)}
-          leftIcon={<Plus className="h-3.5 w-3.5" />}
-          className="self-start sm:self-center"
-        >
-          Assign task
-        </Button>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border border-line bg-canvas p-2">
-        <div role="group" aria-label="Filter tasks by status" className="flex flex-wrap items-center gap-1">
-          {(['all', 'todo', 'in_progress', 'completed'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              aria-pressed={statusFilter === st}
-              onClick={() => setStatusFilter(st)}
-              className={`flex min-h-9 items-center rounded-[4px] px-2.5 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)] ${
-                statusFilter === st
-                  ? 'bg-forest text-[var(--aegis-primary-hover-fg)]'
-                  : 'text-muted hover:bg-elevated hover:text-ink'
-              }`}
-            >
-              {st.replace('_', ' ')}
-            </button>
-          ))}
-        </div>
-
-        <button
-          type="button"
-          aria-pressed={onlyMine}
-          onClick={() => setOnlyMine((prev) => !prev)}
-          className={`flex min-h-9 items-center gap-1.5 border px-2.5 font-mono text-[10px] uppercase tracking-[0.06em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)] ${
-            onlyMine
-              ? 'border-forest/30 bg-forest/10 text-forest'
-              : 'border-line bg-paper text-muted hover:text-ink'
-          }`}
-        >
-          <User className="h-3 w-3" aria-hidden="true" />
-          Assigned to me
-        </button>
-      </div>
-
-      {isLoading ? (
-        <div className="flex flex-col items-center justify-center gap-2.5 border border-line bg-paper py-14">
-          <Spinner size="sm" label="" />
-          <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-muted">
-            Loading workspace tasks…
-          </p>
-        </div>
-      ) : filteredTasks.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-2 border border-dashed border-line bg-canvas px-6 py-12 text-center">
-          <CheckSquare className="h-6 w-6 text-muted" aria-hidden="true" />
-          <h4 className="font-display text-[14px] font-semibold text-ink">
-            No tasks match this filter
-          </h4>
-          <p className="max-w-sm text-[11.5px] leading-relaxed text-muted">
-            Create tasks to assign remediation actions, investigate specific findings, or track
-            security sprints.
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setIsCreateOpen(true)}
-            leftIcon={<Plus className="h-3 w-3" />}
-            className="mt-1.5"
-          >
-            Create task
-          </Button>
-        </div>
-      ) : (
-        <ul className="divide-y divide-line border border-line">
-          {filteredTasks.map((task) => {
-            const isCreator = task.created_by === user?.id;
-            const canDelete = isCreator || isOwnerOrAdmin;
-            const isAssignedToMe =
-              (task.assigned_to && task.assigned_to === user?.id) ||
-              (task.assigned_email && user?.email && task.assigned_email.toLowerCase() === user.email.toLowerCase());
-            const priorityConfig = priorityStyles[task.priority] || priorityStyles.medium;
-
-            return (
-              <li
-                key={task.id}
-                className={`bg-paper px-4 py-3.5 transition-colors hover:bg-canvas ${
-                  task.status === 'completed' ? 'border-l-2 border-l-safe/50' : ''
-                }`}
-              >
-                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h4
-                        className={`break-words text-[13px] font-semibold leading-snug ${
-                          task.status === 'completed' ? 'text-muted line-through' : 'text-ink'
-                        }`}
-                      >
-                        {task.title}
-                      </h4>
-                      <Badge variant={priorityConfig.badgeVariant} size="xs">
-                        {priorityConfig.label}
-                      </Badge>
-                      {isAssignedToMe ? (
-                        <Badge variant="info" size="xs">
-                          For you
-                        </Badge>
-                      ) : null}
-                    </div>
-
-                    {task.description ? (
-                      <p className="line-clamp-3 text-[11.5px] leading-relaxed text-muted">
-                        {task.description}
-                      </p>
-                    ) : null}
-
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 font-mono text-[10px] text-muted">
-                      <span className="flex items-center gap-1.5">
-                        <User className="h-3 w-3" aria-hidden="true" />
-                        <span className="uppercase tracking-[0.06em]">Assignee</span>
-                        <strong className="font-medium text-ink">
-                          {task.assigned_email || 'Unassigned'}
-                        </strong>
-                      </span>
-
-                      {task.due_date ? (
-                        <span className="flex items-center gap-1.5">
-                          <Calendar className="h-3 w-3" aria-hidden="true" />
-                          <span className="uppercase tracking-[0.06em]">Due</span>
-                          <span className="tabular-nums text-ink">
-                            {new Date(task.due_date).toLocaleDateString()}
-                          </span>
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-center">
-                    <label htmlFor={`task-status-${task.id}`} className="sr-only">
-                      Status for {task.title}
-                    </label>
-                    <select
-                      id={`task-status-${task.id}`}
-                      value={task.status}
-                      onChange={(e) => handleStatusChange(task.id, e.target.value as any)}
-                      className="min-h-9 cursor-pointer border border-line bg-canvas px-2 font-mono text-[10px] uppercase tracking-[0.06em] text-ink outline-none transition-colors focus:border-forest"
-                    >
-                      <option value="todo">To do</option>
-                      <option value="in_progress">In progress</option>
-                      <option value="completed">Completed</option>
-                      <option value="cancelled">Cancelled</option>
-                    </select>
-
-                    {canDelete ? (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteTask(task.id)}
-                        title="Delete task"
-                        aria-label={`Delete task: ${task.title}`}
-                        className="flex h-9 w-9 items-center justify-center rounded-[6px] text-muted transition-colors hover:bg-critical/10 hover:text-critical focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      <Modal
-        isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
-        title="Assign workspace task"
-        description={`Create and assign an actionable task in ${currentWorkspace?.name}`}
-      >
-        <form onSubmit={handleCreateTask} className="space-y-4">
-          <div>
-            <label htmlFor="task-title" className="aegis-label mb-1.5 block">
-              Task title <span className="text-critical">*</span>
-            </label>
-            <input
-              id="task-title"
-              type="text"
-              required
-              placeholder="e.g., Remediate HSTS and CSP headers on production API"
-              value={taskTitle}
-              onChange={(e) => setTaskTitle(e.target.value)}
-              className="min-h-11 w-full border border-line-strong bg-canvas px-3 text-[12.5px] text-ink outline-none transition-colors placeholder:text-muted focus:border-forest"
-            />
+            <div className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.06em] text-muted">
+              <span>{openCount} active</span>
+              <span>{completedCount} completed</span>
+            </div>
           </div>
 
-          <div>
-            <label htmlFor="task-description" className="aegis-label mb-1.5 block">
-              Description &amp; remediation details
-            </label>
-            <textarea
-              id="task-description"
-              rows={3}
-              placeholder="Provide background, steps to reproduce, or verification criteria…"
-              value={taskDesc}
-              onChange={(e) => setTaskDesc(e.target.value)}
-              className="w-full resize-none border border-line-strong bg-canvas p-3 text-[12.5px] text-ink outline-none transition-colors placeholder:text-muted focus:border-forest"
-            />
-          </div>
+          <form onSubmit={handleCreateTask} className="grid gap-3 p-4 md:grid-cols-6">
+            <div className="md:col-span-3">
+              <label htmlFor="task-title" className="aegis-label mb-1 block">
+                Task title
+              </label>
+              <div className="aegis-input-shell px-3">
+                <input
+                  id="task-title"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Enforce strict CSP headers on checkout gateway"
+                  className="min-h-10 w-full bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-muted"
+                />
+              </div>
+            </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="task-priority" className="aegis-label mb-1.5 block">
-                Priority level
+              <label htmlFor="task-priority" className="aegis-label mb-1 block">
+                Priority
               </label>
               <select
                 id="task-priority"
-                value={taskPriority}
-                onChange={(e) => setTaskPriority(e.target.value as any)}
-                className="min-h-11 w-full cursor-pointer border border-line-strong bg-canvas px-2.5 font-mono text-[11.5px] text-ink outline-none transition-colors focus:border-forest"
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as WorkspaceTask['priority'])}
+                className="min-h-10 w-full cursor-pointer border border-line-strong bg-canvas px-2.5 font-mono text-[11.5px] text-ink outline-none focus:border-forest"
               >
-                <option value="critical">Critical — immediate blocker</option>
-                <option value="high">High — high security risk</option>
-                <option value="medium">Medium — standard remediation</option>
-                <option value="low">Low — informational / hygiene</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="task-assignee" className="aegis-label mb-1.5 block">
-                Assign to teammate
-              </label>
-              <select
-                id="task-assignee"
-                value={taskAssignee}
-                onChange={(e) => setTaskAssignee(e.target.value)}
-                className="min-h-11 w-full cursor-pointer border border-line-strong bg-canvas px-2.5 font-mono text-[11.5px] text-ink outline-none transition-colors focus:border-forest"
-              >
-                <option value="">Unassigned</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.email}>
-                    {m.email} ({m.role}) {m.user_id === user?.id ? '— (You)' : ''}
+                {TASK_PRIORITIES.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
                   </option>
                 ))}
               </select>
             </div>
+
+            <div>
+              <label htmlFor="task-assignee" className="aegis-label mb-1 block">
+                Assignee
+              </label>
+              <select
+                id="task-assignee"
+                value={assignedTo}
+                onChange={(e) => setAssignedTo(e.target.value)}
+                className="min-h-10 w-full cursor-pointer border border-line-strong bg-canvas px-2.5 font-mono text-[11.5px] text-ink outline-none focus:border-forest"
+              >
+                <option value="">Unassigned</option>
+                {activeMembers.map((member) => (
+                  <option key={member.id} value={member.user_id || member.email}>
+                    {member.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="task-due" className="aegis-label mb-1 block">
+                Due date
+              </label>
+              <input
+                id="task-due"
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="min-h-10 w-full border border-line-strong bg-canvas px-2.5 font-mono text-[11.5px] text-ink outline-none focus:border-forest"
+              />
+            </div>
+
+            <div className="md:col-span-5">
+              <label htmlFor="task-description" className="aegis-label mb-1 block">
+                Acceptance notes &amp; remediation context
+              </label>
+              <div className="aegis-input-shell px-3">
+                <input
+                  id="task-description"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Link findings, reproduction endpoints, or verification steps"
+                  className="min-h-10 w-full bg-transparent text-[12px] text-ink outline-none placeholder:text-muted"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-end">
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                isLoading={submitting}
+                leftIcon={<Plus className="h-3.5 w-3.5" />}
+                className="w-full"
+              >
+                Add task
+              </Button>
+            </div>
+          </form>
+        </section>
+      ) : null}
+
+      <section className="aegis-panel overflow-hidden" aria-label="Workspace tasks">
+        <div className="aegis-panel-head flex-wrap gap-3">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="h-4 w-4 text-forest" aria-hidden="true" />
+            <h3 className="font-display text-[14px] font-semibold text-ink">
+              Remediation queue
+              <span className="ml-1.5 font-mono text-[10px] font-normal text-muted">
+                {filteredTasks.length}
+              </span>
+            </h3>
           </div>
 
-          <div>
-            <label htmlFor="task-due" className="aegis-label mb-1.5 block">
-              Due date <span className="normal-case tracking-normal text-muted">(optional)</span>
-            </label>
-            <input
-              id="task-due"
-              type="date"
-              value={taskDueDate}
-              onChange={(e) => setTaskDueDate(e.target.value)}
-              className="min-h-11 w-full border border-line-strong bg-canvas px-2.5 font-mono text-[11.5px] text-ink outline-none transition-colors focus:border-forest"
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter tasks by status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | WorkspaceTask['status'])}
+              className="min-h-8 cursor-pointer border border-line-strong bg-canvas px-2.5 font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink outline-none focus:border-forest"
+            >
+              <option value="all">All statuses</option>
+              {TASK_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {labelize(s)}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter tasks by priority"
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as 'all' | WorkspaceTask['priority'])}
+              className="min-h-8 cursor-pointer border border-line-strong bg-canvas px-2.5 font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink outline-none focus:border-forest"
+            >
+              <option value="all">All priorities</option>
+              {TASK_PRIORITIES.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="flex items-center justify-center p-10">
+            <Spinner />
+          </div>
+        ) : filteredTasks.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={ClipboardList}
+              title="No matching workspace tasks"
+              description="Create tasks to track security finding remediation, ownership, and SLAs across your team."
             />
           </div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {filteredTasks.map((task) => {
+              const canDelete =
+                currentWorkspace.owner_id === user?.id ||
+                currentUserRole === 'owner' ||
+                currentUserRole === 'admin' ||
+                task.created_by === user?.id;
 
-          <div className="flex items-center justify-end gap-2 border-t border-line pt-3">
-            <Button variant="ghost" size="sm" onClick={() => setIsCreateOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="primary" size="sm" type="submit" isLoading={isSubmitting}>
-              Assign task
-            </Button>
-          </div>
-        </form>
-      </Modal>
+              return (
+                <li key={task.id} className="space-y-2.5 p-4 transition-colors hover:bg-canvas/40">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={PRIORITY_BADGE_MAP[task.priority]} size="xs">
+                          {task.priority}
+                        </Badge>
+                        <p
+                          className={`font-display text-[13.5px] font-semibold ${
+                            task.status === 'completed' || task.status === 'cancelled'
+                              ? 'text-muted line-through'
+                              : 'text-ink'
+                          }`}
+                        >
+                          {task.title}
+                        </p>
+                      </div>
+                      {task.description ? (
+                        <p className="text-[12px] leading-relaxed text-muted">{task.description}</p>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-3 pt-1 font-mono text-[10px] text-muted">
+                        <span className="inline-flex items-center gap-1">
+                          <User className="h-3 w-3" aria-hidden="true" />
+                          {task.assigned_email || 'Unassigned'}
+                        </span>
+                        {task.due_date ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Calendar className="h-3 w-3" aria-hidden="true" />
+                            Due {new Date(task.due_date).toLocaleDateString()}
+                          </span>
+                        ) : null}
+                        <span>Created {new Date(task.created_at).toLocaleDateString()}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label={`Status for ${task.title}`}
+                        disabled={!canModifyTasks}
+                        value={task.status}
+                        onChange={(e) => handleStatusChange(task.id, e.target.value as WorkspaceTask['status'])}
+                        className="min-h-8 cursor-pointer border border-line-strong bg-canvas px-2 font-mono text-[10.5px] uppercase text-ink outline-none focus:border-forest disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {TASK_STATUSES.map((s) => (
+                          <option key={s} value={s}>
+                            {labelize(s)}
+                          </option>
+                        ))}
+                      </select>
+
+                      {canDelete ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleDeleteTask(task.id, task.title)}
+                          title="Delete task"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-critical" aria-hidden="true" />
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

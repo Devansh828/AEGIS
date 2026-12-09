@@ -5,6 +5,8 @@ import {
   useEffect,
   useState,
   useCallback,
+  useMemo,
+  useRef,
   type ReactNode,
 } from 'react';
 import axios from 'axios';
@@ -61,63 +63,95 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const requestIdRef = useRef(0);
 
-  const fetchCurrentUser = useCallback(async (token: string) => {
+  const fetchCurrentUser = useCallback(async (token: string, throwOnError = false) => {
+    const reqId = ++requestIdRef.current;
     try {
       const res = await axios.get('/api/auth/me', {
         headers: { Authorization: `Bearer ${token}` },
+        timeout: 10_000,
       });
+      if (reqId !== requestIdRef.current) return;
       setUser(formatUser(res.data));
       setSession({ access_token: token });
-    } catch {
-      localStorage.removeItem('aegis_token');
-      setUser(null);
-      setSession(null);
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        localStorage.removeItem('aegis_token');
+        setUser(null);
+        setSession(null);
+      }
+      if (throwOnError) {
+        throw err;
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    const hasCallbackToken =
+      typeof window !== 'undefined' &&
+      window.location.pathname === '/auth/callback' &&
+      Boolean(new URLSearchParams(window.location.search).get('token'));
+
+    if (hasCallbackToken) {
+      return;
+    }
+
     const token = localStorage.getItem('aegis_token');
     if (token) {
-      fetchCurrentUser(token);
+      void fetchCurrentUser(token);
     } else {
       setLoading(false);
     }
   }, [fetchCurrentUser]);
 
-  const signIn = async (email: string, password: string) => {
-    const res = await axios.post('/api/auth/signin', { email, password });
+  const signIn = useCallback(async (email: string, password: string) => {
+    requestIdRef.current += 1;
+    const res = await axios.post('/api/auth/signin', { email, password }, { timeout: 15_000 });
     const { access_token, user: rawUser } = res.data;
     localStorage.setItem('aegis_token', access_token);
     setSession({ access_token });
     setUser(formatUser(rawUser));
-  };
+    setLoading(false);
+  }, []);
 
-  const signUp = async (name: string, email: string, password: string) => {
-    const res = await axios.post('/api/auth/signup', { name, email, password });
+  const signUp = useCallback(async (name: string, email: string, password: string) => {
+    requestIdRef.current += 1;
+    const res = await axios.post('/api/auth/signup', { name, email, password }, { timeout: 15_000 });
     const { access_token, user: rawUser } = res.data;
     localStorage.setItem('aegis_token', access_token);
     setSession({ access_token });
     setUser(formatUser(rawUser));
-  };
+    setLoading(false);
+  }, []);
 
-  const setToken = async (token: string) => {
-    localStorage.setItem('aegis_token', token);
-    await fetchCurrentUser(token);
-  };
+  const setToken = useCallback(
+    async (token: string) => {
+      localStorage.setItem('aegis_token', token);
+      await fetchCurrentUser(token, true);
+    },
+    [fetchCurrentUser],
+  );
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
+    requestIdRef.current += 1;
     localStorage.removeItem('aegis_token');
     setSession(null);
     setUser(null);
-  };
+    setLoading(false);
+  }, []);
+
+  const contextValue = useMemo(
+    () => ({ session, user, loading, signIn, signUp, signOut, setToken }),
+    [session, user, loading, signIn, signUp, signOut, setToken],
+  );
 
   return (
-    <AuthContext.Provider
-      value={{ session, user, loading, signIn, signUp, signOut, setToken }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

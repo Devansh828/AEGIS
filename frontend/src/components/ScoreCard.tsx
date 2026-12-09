@@ -95,7 +95,7 @@ export default function ScoreCard({ scan }: Props) {
     <section
       role="region"
       aria-label="Security assessment score summary"
-      className="aegis-panel flex flex-col"
+      className="aegis-panel flex min-w-0 flex-col"
     >
       <div className="aegis-panel-head">
         <div className="min-w-0">
@@ -112,9 +112,9 @@ export default function ScoreCard({ scan }: Props) {
         ) : null}
       </div>
 
-      <div className="grid flex-1 gap-0 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-        <div className="flex flex-col justify-between gap-5 border-b border-line p-5 sm:border-b-0 sm:border-r">
-          <div className="flex items-center gap-5">
+      <div className="grid min-w-0 flex-1 grid-cols-1 gap-0 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <div className="flex min-w-0 flex-col justify-between gap-5 border-b border-line p-5 sm:border-b-0 sm:border-r">
+          <div className="flex min-w-0 flex-wrap items-center gap-4 sm:gap-5">
             <div
               role="progressbar"
               aria-valuenow={score !== null && score !== undefined ? Math.round(score) : 0}
@@ -185,7 +185,7 @@ export default function ScoreCard({ scan }: Props) {
           {metrics.map((metric, index) => (
             <div
               key={metric.label}
-              className={`px-4 py-4 ${index % 2 === 1 ? 'border-l border-line' : ''} ${index > 1 ? 'border-t border-line' : ''}`}
+              className={`flex flex-col justify-between px-4 py-4 min-h-[96px] ${index % 2 === 1 ? 'border-l border-line' : ''} ${index > 1 ? 'border-t border-line' : ''}`}
             >
               <dt className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-muted">{metric.label}</dt>
               <dd className="mt-2 flex items-baseline gap-1.5">

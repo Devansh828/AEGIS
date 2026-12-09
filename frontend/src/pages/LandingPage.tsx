@@ -10,13 +10,20 @@ import {
   X,
   Terminal,
   Activity,
+  AlertTriangle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
+import { useWorkspace } from '../contexts/WorkspaceContext';
 import { createScan, getErrorMessage } from '../services/api';
 import BrandLogo from '../components/BrandLogo';
+import WorkplaceTargetSelector from '../components/WorkplaceTargetSelector';
+import { SkipLink } from '../components/ui';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { Badge } from '../components/ui';
+import AegisSentinelMascot, { type MascotPrompt } from '../components/AegisSentinelMascot';
+import ConnectedNeuronsCanvas from '../components/ConnectedNeuronsCanvas';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 
 const SAMPLE_PRESETS = [
   { label: 'GitHub', url: 'https://api.github.com' },
@@ -98,11 +105,14 @@ const REPORT_ITEMS = [
 ];
 
 export default function LandingPage() {
+  const prefersReducedMotion = useReducedMotion();
   const navigate = useNavigate();
-  const { session } = useAuth();
+  const { session, user } = useAuth();
+  const { currentWorkspace } = useWorkspace();
   const scanInputId = useId();
   const [targetUrl, setTargetUrl] = useState('');
   const [isScanning, setIsScanning] = useState(false);
+  const [mousePos, setMousePos] = useState({ x: 50, y: 50 });
   const [selectedChecks, setSelectedChecks] = useState<Record<string, boolean>>({
     tls: true,
     headers: true,
@@ -119,6 +129,13 @@ export default function LandingPage() {
   const enabledCount = ESTIMATOR_OPTIONS.filter((opt) => selectedChecks[opt.id]).length;
   const grade = estimatedScore >= 90 ? 'A+' : estimatedScore >= 75 ? 'B' : estimatedScore >= 55 ? 'C' : 'F';
 
+  const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    setMousePos({ x, y });
+  };
+
   const handleScanSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const url = targetUrl.trim();
@@ -129,7 +146,8 @@ export default function LandingPage() {
     try {
       setIsScanning(true);
       toast.loading('Initiating scan…', { id: 'scan-toast' });
-      const scan = await createScan(url, 'Triggered from AEGIS landing page');
+      const targetWorkspaceId = user && currentWorkspace ? currentWorkspace.id : null;
+      const scan = await createScan(url, 'Triggered from AEGIS landing page', targetWorkspaceId);
       toast.success('Scan initiated', { id: 'scan-toast' });
       navigate(`/scan/${scan.id}`);
     } catch (err) {
@@ -138,83 +156,355 @@ export default function LandingPage() {
     }
   };
 
+  const handleSelectPrompt = (prompt: MascotPrompt) => {
+    setTargetUrl(prompt.sampleUrl);
+    const scanSection = document.getElementById('scan');
+    if (scanSection) {
+      scanSection.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth' });
+    }
+    const scanInput = document.getElementById(scanInputId);
+    if (scanInput) {
+      scanInput.focus();
+    }
+  };
+
   const navLinks = [
     { href: '#scan', label: 'Run a scan' },
-    { href: '#method', label: 'Method' },
     { href: '#report', label: 'Report' },
+    { href: '#method', label: 'Method' },
     { href: '#questions', label: 'Questions' },
   ];
 
   return (
     <div className="page-landing refresh-site">
-      <a href="#main-content" className="skip-link">Skip to main content</a>
+      <SkipLink />
       <header className="site-nav">
         <div className="site-nav-inner">
           <BrandLogo to="/" size="sm" subtitle="API security, made clear" />
           <nav className={`site-links ${mobileNavOpen ? 'is-open' : ''}`} aria-label="Page">
-            {navLinks.map((item) => <a key={item.href} href={item.href} onClick={() => setMobileNavOpen(false)}>{item.label}</a>)}
+            {navLinks.map((item) => (
+              <a key={item.href} href={item.href} onClick={() => setMobileNavOpen(false)}>
+                {item.label}
+              </a>
+            ))}
           </nav>
           <div className="site-actions">
             <ThemeToggle className="site-theme-toggle" />
-            {session ? <Link to="/dashboard" className="site-account-link">Open console <ArrowRight size={16} /></Link> : <Link to="/auth" className="site-signin-link">Sign in</Link>}
-            <a href="#scan" className="site-primary-link">Check an API <ArrowRight size={16} /></a>
+            {session ? (
+              <Link to="/dashboard" className="site-account-link">
+                Open console <ArrowRight size={16} />
+              </Link>
+            ) : (
+              <Link to="/auth" className="site-signin-link">Sign in</Link>
+            )}
+            <a href="#scan" className="site-primary-link">
+              Check an API <ArrowRight size={16} />
+            </a>
           </div>
-          <button type="button" className="site-menu-toggle" aria-label={mobileNavOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(!mobileNavOpen)}>{mobileNavOpen ? <X size={20} /> : <Menu size={20} />}</button>
+          <button
+            type="button"
+            className="site-menu-toggle"
+            aria-label={mobileNavOpen ? 'Close navigation' : 'Open navigation'}
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(!mobileNavOpen)}
+          >
+            {mobileNavOpen ? <X size={20} /> : <Menu size={20} />}
+          </button>
         </div>
       </header>
 
       <main id="main-content" tabIndex={-1}>
-        <section id="scan" className="home-hero">
-          <div className="home-hero-grid">
-            <div className="home-hero-copy">
-              <div className="home-eyebrow"><span className="home-eyebrow-dot" /> API SECURITY CHECKS, MADE SIMPLE</div>
-              <h1>Know what your API is exposing.</h1>
-              <p>Run a quick, read-only security review. Get a clear score, the evidence behind it, and practical next steps.</p>
-              <form onSubmit={handleScanSubmit} className="home-scan-form">
-                <label htmlFor={scanInputId}>Public API endpoint</label>
-                <div className="home-scan-control"><Globe size={18} /><input id={scanInputId} type="url" value={targetUrl} onChange={(event) => setTargetUrl(event.target.value)} placeholder="https://api.example.com/v1" disabled={isScanning} /><button type="submit" disabled={isScanning || !targetUrl.trim()}>{isScanning ? 'Starting…' : 'Run security check'} <ArrowRight size={17} /></button>
-                  <div className="home-example-row"><span>Try an example</span>{SAMPLE_PRESETS.map((preset) => <button key={preset.url} type="button" onClick={() => setTargetUrl(preset.url)} disabled={isScanning}>{preset.label}</button>)}</div>
-                </div>
-              </form>
-              <div className="home-assurance"><Shield size={16} /><span>Read-only checks. No exploit payloads or data changes.</span></div>
+        {/* Hero Section: Centered Hero + Connected Neurons Background */}
+        <section
+          id="scan"
+          className="home-hero home-hero-centered relative overflow-hidden"
+          onMouseMove={handleMouseMove}
+        >
+          {/* Interactive Connected Neurons Canvas Network */}
+          <ConnectedNeuronsCanvas mousePos={mousePos} />
+
+          {/* Subtle cursor-reactive ambient glow animation */}
+          <div
+            className="pointer-events-none absolute inset-0 transition-opacity duration-300"
+            style={{
+              background: `radial-gradient(650px circle at ${mousePos.x}% ${mousePos.y}%, rgba(200, 90, 50, 0.08), rgba(31, 61, 43, 0.05) 40%, transparent 75%)`,
+            }}
+            aria-hidden="true"
+          />
+
+          <div className="home-hero-copy relative z-10 max-w-4xl mx-auto text-center px-4">
+            <div className="home-eyebrow inline-flex items-center gap-2">
+              <span className="home-eyebrow-dot" /> API SECURITY CHECKS, MADE SIMPLE
             </div>
 
-            <div className="home-preview" aria-label="Example security report preview">
-              <div className="home-preview-top"><div><span className="home-preview-dot" /><span>EXAMPLE REPORT</span></div><span>API HEALTH</span></div>
-              <div className="home-preview-target"><span className="home-preview-target-icon"><Globe size={18} /></span><div><strong>api.acme.dev</strong><small>Production API · last checked just now</small></div><span className="home-preview-check"><Check size={15} /></span></div>
-              <div className="home-preview-score"><div><span>Security score</span><small>Across 4 checks</small></div><strong>92<span>/100</span></strong></div>
-              <div className="home-score-track"><span /></div>
-              <div className="home-preview-checks">
-                {[['Transport security','Strong','good'],['Response headers','Review needed','warn'],['Data exposure','Strong','good'],['Threat reputation','Clear','good']].map(([label,value,tone])=><div className="home-check-row" key={label}><span className={`home-check-status ${tone}`}><Check size={13} /></span><span>{label}</span><strong className={tone}>{value}</strong></div>)}
+            <h1 className="mt-5 font-sans text-4xl sm:text-5xl md:text-6xl font-bold tracking-tight text-ink leading-[1.08]">
+              Know what your API is exposing.
+            </h1>
+
+            <p className="mt-4 text-muted text-base sm:text-lg max-w-2xl mx-auto leading-relaxed">
+              Run a quick, read-only security review. Get a clear score, the evidence behind it, and practical next steps.
+            </p>
+
+            {/* Clean Centered Search Bar */}
+            <div className="mx-auto mt-7 max-w-2xl">
+              {user && (
+                <WorkplaceTargetSelector
+                  label="Which workplace are you working in?"
+                  compact
+                  className="mb-3 bg-paper/95 shadow-xs"
+                />
+              )}
+              <form onSubmit={handleScanSubmit} className="home-scan-form home-scan-form-centered !mt-0">
+                <label htmlFor={scanInputId} className="sr-only">Public API endpoint</label>
+                <div className="home-scan-control">
+                  <Globe size={18} className="text-muted" aria-hidden="true" />
+                  <input
+                    id={scanInputId}
+                    type="url"
+                    value={targetUrl}
+                    onChange={(event) => setTargetUrl(event.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    disabled={isScanning}
+                    aria-label="Public API endpoint URL"
+                  />
+                  <button type="submit" disabled={isScanning || !targetUrl.trim()}>
+                    {isScanning ? 'Starting…' : 'Run security check'} <ArrowRight size={17} aria-hidden="true" />
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* "Try an example" Quick-Select Pills */}
+            <div className="home-example-row justify-center mt-4 flex flex-wrap items-center gap-2">
+              <span className="text-xs uppercase tracking-wider text-muted font-mono font-medium">Try an example</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SAMPLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.url}
+                    type="button"
+                    onClick={() => setTargetUrl(preset.url)}
+                    disabled={isScanning}
+                    className="example-pill"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
-              <div className="home-preview-note"><span>ONE ITEM TO REVIEW</span><p>Content security policy is missing from the response.</p></div>
+            </div>
+
+            <div className="home-assurance justify-center mt-5">
+              <Shield size={16} />
+              <span>Read-only checks. No exploit payloads or data changes.</span>
             </div>
           </div>
         </section>
 
+        {/* Hero Left-Right Split: Robot Mascot Panel Beside Report / Assessment Summary Section */}
+        <section id="report" className="home-report-section py-14 px-4 sm:px-6 lg:px-8">
+          <div className="max-w-7xl mx-auto">
+            <div className="text-center max-w-2xl mx-auto mb-10">
+              <span className="home-section-kicker">A REPORT YOU CAN USE</span>
+              <h2 className="mt-2 font-sans text-3xl sm:text-4xl font-bold tracking-tight text-ink">
+                Not just a score. A way forward.
+              </h2>
+              <p className="mt-3 text-muted text-base leading-relaxed">
+                See what passed, what needs attention, and what to do next. Select any sentinel question to inspect live evidence.
+              </p>
+            </div>
+
+            {/* Balanced Left-Right Split (No wide empty gap) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+              {/* Left Column (5 Cols): Robot Mascot Panel with Interactive Question Cards */}
+              <div className="lg:col-span-5 flex flex-col justify-between">
+                <AegisSentinelMascot onSelectPrompt={handleSelectPrompt} hideHeader />
+              </div>
+
+              {/* Right Column (7 Cols): Structured Report Assessment Summary */}
+              <div className="lg:col-span-7 home-report-card flex flex-col justify-between rounded-3xl p-6 sm:p-8">
+                <div>
+                  <div className="home-report-card-head flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="font-mono text-[11px] font-bold tracking-wider uppercase text-muted">
+                        SECURITY ASSESSMENT SUMMARY
+                      </span>
+                    </div>
+                    <Badge variant="success" size="xs">Completed Probe</Badge>
+                  </div>
+
+                  <div className="home-report-score-line my-5 flex items-baseline justify-between">
+                    <div>
+                      <small className="block text-xs uppercase tracking-wider text-muted font-mono font-medium">Overall score</small>
+                      <strong className="text-4xl sm:text-5xl font-sans font-bold !text-safe">
+                        92<span className="text-xl text-muted font-normal">/100</span>
+                      </strong>
+                    </div>
+                    <span className="home-report-grade font-mono text-sm font-bold !text-safe bg-safe/10 px-3 py-1 rounded-full border border-safe/25">
+                      Good (Grade A+)
+                    </span>
+                  </div>
+
+                  <div className="home-report-divider my-4 border-t border-line" />
+
+                  <div className="home-report-line flex items-center justify-between text-sm font-medium">
+                    <span className="text-ink font-semibold flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 text-high" aria-hidden="true" />
+                      Content security policy
+                    </span>
+                    <Badge variant="warning" size="xs">Review needed</Badge>
+                  </div>
+                  <p className="home-report-evidence text-sm text-muted mt-1.5 mb-5">
+                    Evidence: No Content-Security-Policy header was returned in API response.
+                  </p>
+
+                  <ul className="home-report-list grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+                    {REPORT_ITEMS.map((item, index) => (
+                      <li key={item.label} className="flex gap-3 items-start p-3 rounded-xl border border-line bg-canvas transition-colors hover:bg-elevated hover:border-line-strong">
+                        <span className="font-mono text-xs font-bold text-forest shrink-0 mt-0.5">
+                          {String(index + 1).padStart(2, '0')}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <strong className="block text-[13px] font-semibold text-ink leading-tight">{item.label}</strong>
+                          <small className="block mt-0.5 text-[11.5px] text-muted leading-relaxed">{item.detail}</small>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="pt-3 border-t border-line flex items-center justify-between">
+                  <a href="#scan" className="inline-flex min-h-8 items-center gap-2 py-1 text-sm font-semibold text-forest hover:underline">
+                    Run your own check <ArrowRight size={15} />
+                  </a>
+                  <span className="font-mono text-xs text-muted">4 pillars verified</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Proof Ribbon */}
         <section className="home-proof" aria-label="What AEGIS checks">
-          <div><strong>4</strong><span>security areas checked</span></div><div><strong>0</strong><span>exploit payloads sent</span></div><div><strong>Evidence</strong><span>behind every result</span></div><div><strong>PDF</strong><span>shareable reports</span></div>
+          <div><strong>4</strong><span>security areas checked</span></div>
+          <div><strong>0</strong><span>exploit payloads sent</span></div>
+          <div><strong>Evidence</strong><span>behind every result</span></div>
+          <div><strong>PDF</strong><span>shareable reports</span></div>
         </section>
 
+        {/* How It Works: 4 Pillars Section (Preserved) */}
         <section id="method" className="home-section home-method">
-          <div className="home-section-heading"><div><span className="home-section-kicker">HOW IT WORKS</span><h2>One check. Four clear answers.</h2></div><p>AEGIS checks public signals and explains what it found in everyday language.</p></div>
-          <div className="home-pillar-grid">{PILLARS.map((pillar,index)=><article className="home-pillar-card" key={pillar.title}><span className="home-pillar-number">0{index+1}</span><span className="home-pillar-icon"><pillar.icon size={20} /></span><h3>{pillar.title}</h3><p>{pillar.body}</p><small>{pillar.evidence}</small></article>)}</div>
+          <div className="home-section-heading">
+            <div>
+              <span className="home-section-kicker">HOW IT WORKS</span>
+              <h2>One check. Four clear answers.</h2>
+            </div>
+            <p>AEGIS checks public signals and explains what it found in everyday language.</p>
+          </div>
+          <div className="home-pillar-grid">
+            {PILLARS.map((pillar, index) => (
+              <article className="home-pillar-card" key={pillar.title}>
+                <span className="home-pillar-number">0{index + 1}</span>
+                <span className="home-pillar-icon"><pillar.icon size={20} /></span>
+                <h3>{pillar.title}</h3>
+                <p>{pillar.body}</p>
+                <small>{pillar.evidence}</small>
+              </article>
+            ))}
+          </div>
         </section>
 
-        <section id="report" className="home-report-section">
-          <div className="home-report-layout"><div><span className="home-section-kicker">A REPORT YOU CAN USE</span><h2>Not just a score. A way forward.</h2><p>See what passed, what needs attention, and what to do next. Open any result to review the evidence.</p><ul className="home-report-list">{REPORT_ITEMS.slice(0,4).map((item,index)=><li key={item.label}><span>{String(index+1).padStart(2,'0')}</span><div><strong>{item.label}</strong><small>{item.detail}</small></div></li>)}</ul></div><div className="home-report-card"><div className="home-report-card-head"><span>SECURITY REVIEW</span><Badge variant="success" size="xs">Completed</Badge></div><div className="home-report-score-line"><div><small>Overall score</small><strong>92<span>/100</span></strong></div><span className="home-report-grade">Good</span></div><div className="home-report-divider" /><div className="home-report-line"><span>Content security policy</span><Badge variant="warning" size="xs">Review</Badge></div><p className="home-report-evidence">Evidence: No Content-Security-Policy header was returned.</p><a href="#scan">Run your own check <ArrowRight size={15} /></a></div></div>
-        </section>
-
+        {/* Interactive Posture Estimator */}
         <section className="home-estimator-section" aria-label="Interactive posture estimator">
-          <div className="home-estimator-copy"><span className="home-section-kicker">INTERACTIVE GUIDE</span><h2>See what strong coverage looks like.</h2><p>Choose the protections your API has today to see how they contribute to a sample score. This is a planning guide, not a scan result.</p><div className="home-estimator-score"><div><small>Example score</small><strong>{estimatedScore}<span>/100</span></strong></div><span className="home-estimator-grade">Grade {grade}</span></div><div className="home-estimator-track"><span style={{ width: `${estimatedScore}%` }} /></div><small className="home-estimator-note">{enabledCount} of 4 protections selected</small></div>
-          <div className="home-estimator-options">{ESTIMATOR_OPTIONS.map((option)=><button className="home-estimator-option" key={option.id} type="button" aria-pressed={selectedChecks[option.id]} onClick={()=>setSelectedChecks((current)=>({...current,[option.id]:!current[option.id]}))}><span className={`home-estimator-check ${selectedChecks[option.id]?'selected':''}`}>{selectedChecks[option.id]&&<Check size={14}/>}</span><span><strong>{option.label}</strong><small>{option.hint}</small></span><em>+{option.points}</em></button>)}</div>
+          <div className="home-estimator-copy">
+            <span className="home-section-kicker">INTERACTIVE GUIDE</span>
+            <h2>See what strong coverage looks like.</h2>
+            <p>Choose the protections your API has today to see how they contribute to a sample score. This is a planning guide, not a scan result.</p>
+            <div className="home-estimator-score">
+              <div>
+                <small>Example score</small>
+                <strong>{estimatedScore}<span>/100</span></strong>
+              </div>
+              <span className="home-estimator-grade">Grade {grade}</span>
+            </div>
+            <div className="home-estimator-track">
+              <span style={{ width: `${estimatedScore}%` }} />
+            </div>
+            <small className="home-estimator-note">{enabledCount} of 4 protections selected</small>
+          </div>
+          <div className="home-estimator-options">
+            {ESTIMATOR_OPTIONS.map((option) => (
+              <button
+                className="home-estimator-option"
+                key={option.id}
+                type="button"
+                aria-pressed={selectedChecks[option.id]}
+                onClick={() => setSelectedChecks((current) => ({ ...current, [option.id]: !current[option.id] }))}
+              >
+                <span className={`home-estimator-check ${selectedChecks[option.id] ? 'selected' : ''}`}>
+                  {selectedChecks[option.id] && <Check size={14} />}
+                </span>
+                <span>
+                  <strong>{option.label}</strong>
+                  <small>{option.hint}</small>
+                </span>
+                <em>+{option.points}</em>
+              </button>
+            ))}
+          </div>
         </section>
 
-        <section id="questions" className="home-faq-section"><div className="home-faq-heading"><span className="home-section-kicker">COMMON QUESTIONS</span><h2>Good to know before you scan.</h2><p>Get more detail on how AEGIS works and what it checks.</p></div><div className="home-faq-list">{FAQ_ITEMS.map((item,index)=><article className="home-faq-item" key={item.q}><button type="button" aria-expanded={openFaq===index} onClick={()=>setOpenFaq(openFaq===index?null:index)}><span>{item.q}</span><span>{openFaq===index?'−':'+'}</span></button>{openFaq===index&&<p>{item.a}</p>}</article>)}</div></section>
+        {/* FAQ Section */}
+        <section id="questions" className="home-faq-section">
+          <div className="home-faq-heading">
+            <span className="home-section-kicker">COMMON QUESTIONS</span>
+            <h2>Good to know before you scan.</h2>
+            <p>Get more detail on how AEGIS works and what it checks.</p>
+          </div>
+          <div className="home-faq-list">
+            {FAQ_ITEMS.map((item, index) => (
+              <article className="home-faq-item" key={item.q}>
+                <button
+                  type="button"
+                  aria-expanded={openFaq === index}
+                  onClick={() => setOpenFaq(openFaq === index ? null : index)}
+                >
+                  <span>{item.q}</span>
+                  <span>{openFaq === index ? '−' : '+'}</span>
+                </button>
+                {openFaq === index && <p>{item.a}</p>}
+              </article>
+            ))}
+          </div>
+        </section>
 
-        <section className="home-final-cta"><div><span className="home-section-kicker">START WITH ONE ENDPOINT</span><h2>Get a clearer picture of your API.</h2><p>Run a read-only security check and review the evidence for yourself.</p></div><div><a href="#scan" className="site-primary-link">Run a security check <ArrowRight size={16} /></a><Link to={session?'/dashboard':'/auth'} className="home-cta-secondary">{session?'Open your console':'Create an account'}</Link></div></section>
+        {/* Final CTA Section */}
+        <section className="home-final-cta">
+          <div>
+            <span className="home-section-kicker">START WITH ONE ENDPOINT</span>
+            <h2>Get a clearer picture of your API.</h2>
+            <p>Run a read-only security check and review the evidence for yourself.</p>
+          </div>
+          <div className="home-final-cta-actions mt-8 flex flex-wrap items-center justify-center gap-4">
+            <a href="#scan" className="home-cta-primary">
+              <span>Run a security check</span>
+              <ArrowRight size={16} />
+            </a>
+            <Link to={session ? '/dashboard' : '/auth?mode=signup'} className="home-cta-secondary">
+              {session ? 'Open your console' : 'Create an account'}
+            </Link>
+          </div>
+        </section>
       </main>
-      <footer className="home-footer"><BrandLogo to="/" size="sm" subtitle="API security, made clear"/><div><a href="#method">How it works</a><Link to="/spec">API catalog</Link><Link to="/settings">System status</Link></div><span>© {CURRENT_YEAR} AEGIS</span></footer>
+
+      <footer className="home-footer">
+        <BrandLogo to="/" size="sm" subtitle="API security, made clear" inverted />
+        <div>
+          <a href="#method">How it works</a>
+          <Link to="/spec">API catalog</Link>
+          <Link to="/settings">System status</Link>
+        </div>
+        <span>© {CURRENT_YEAR} AEGIS</span>
+      </footer>
     </div>
   );
 }

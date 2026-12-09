@@ -13,20 +13,23 @@ import {
   Radio,
   FileCode,
   AlertTriangle,
+  Bot,
+  FlaskConical,
+  Sparkles,
   Zap,
   Search,
   Terminal,
   ShieldCheck,
 } from 'lucide-react';
-import { getHealth } from '../services/api';
-import type { HealthStatus } from '../types';
+import { getAiStatus, getHealth, testAiConnection } from '../services/api';
+import type { AiStatus, AiTestResult, HealthStatus } from '../types';
 import { Button, Badge } from '../components/ui';
 
 interface EnvVarDoc {
   key: string;
   label: string;
   defaultVal: string;
-  category: 'Security' | 'Performance' | 'Threat Intel';
+  category: 'Security' | 'Performance' | 'Threat Intel' | 'AI Model';
   description: string;
   link?: string;
 }
@@ -81,6 +84,39 @@ const ENV_VARIABLES: EnvVarDoc[] = [
     description:
       'Days before historical audit traces and temporary artifacts are cycled from local storage.',
   },
+  {
+    key: 'AI_PROVIDER_API_KEY',
+    label: 'Azure AI / OpenAI Key',
+    defaultVal: '(Not set by default)',
+    category: 'AI Model',
+    description:
+      'API key from Azure Student Plan (Azure OpenAI, Azure AI Foundry, or GitHub Models) used for dynamic API categorization and alternative API recommendations.',
+    link: 'https://portal.azure.com',
+  },
+  {
+    key: 'AI_PROVIDER_BASE_URL',
+    label: 'Azure / OpenAI Endpoint Base URL',
+    defaultVal: 'https://api.openai.com/v1',
+    category: 'AI Model',
+    description:
+      'Supports https://<resource>.openai.azure.com, https://<resource>.services.ai.azure.com, https://models.github.ai/inference, or OpenAI-compatible URLs.',
+  },
+  {
+    key: 'AI_MODEL',
+    label: 'Deployment / Model Name',
+    defaultVal: 'gpt-4o-mini',
+    category: 'AI Model',
+    description:
+      'Azure deployment name or model identifier (e.g. gpt-4o-mini, gpt-4o, openai/gpt-4o-mini).',
+  },
+  {
+    key: 'AI_AZURE_API_VERSION',
+    label: 'Azure OpenAI API Version',
+    defaultVal: '2024-10-21',
+    category: 'AI Model',
+    description:
+      'Used automatically when endpoint matches *.openai.azure.com or *.cognitiveservices.azure.com.',
+  },
 ];
 
 const GUARDRAILS = [
@@ -114,26 +150,34 @@ const GUARDRAILS = [
   },
 ];
 
-const CATEGORIES = ['ALL', 'Security', 'Performance', 'Threat Intel'] as const;
+const CATEGORIES = ['ALL', 'Security', 'Performance', 'Threat Intel', 'AI Model'] as const;
 
 export default function Settings() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [aiTestResult, setAiTestResult] = useState<AiTestResult | null>(null);
+  const [aiTestError, setAiTestError] = useState<string | null>(null);
+  const [isTestingAi, setIsTestingAi] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] =
-    useState<'ALL' | 'Security' | 'Performance' | 'Threat Intel'>('ALL');
+    useState<'ALL' | 'Security' | 'Performance' | 'Threat Intel' | 'AI Model'>('ALL');
 
   const fetchHealth = async (isManual = false) => {
     if (isManual) setIsRefreshing(true);
     else setIsLoading(true);
     const start = performance.now();
     try {
-      const data = await getHealth();
+      const [data, aiData] = await Promise.all([
+        getHealth(),
+        getAiStatus().catch(() => null),
+      ]);
       setLatencyMs(Math.round(performance.now() - start));
       setHealth(data);
+      if (aiData) setAiStatus(aiData);
     } catch {
       setHealth(null);
       setLatencyMs(null);
@@ -144,8 +188,41 @@ export default function Settings() {
   };
 
   useEffect(() => {
-    fetchHealth();
+    let active = true;
+    const start = performance.now();
+    Promise.all([getHealth(), getAiStatus().catch(() => null)])
+      .then(([data, aiData]) => {
+        if (!active) return;
+        setLatencyMs(Math.round(performance.now() - start));
+        setHealth(data);
+        if (aiData) setAiStatus(aiData);
+      })
+      .catch(() => {
+        if (!active) return;
+        setHealth(null);
+        setLatencyMs(null);
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const handleTestAi = async () => {
+    setIsTestingAi(true);
+    setAiTestError(null);
+    setAiTestResult(null);
+    try {
+      const res = await testAiConnection();
+      setAiTestResult(res);
+    } catch (err) {
+      setAiTestError(err instanceof Error ? err.message : 'AI test failed.');
+    } finally {
+      setIsTestingAi(false);
+    }
+  };
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -167,6 +244,14 @@ export default function Settings() {
 
   const coreOk = health?.status === 'ok';
   const vtConfigured = health?.virustotal === 'configured';
+  const aiConfigured = Boolean(aiStatus?.configured);
+  const aiProviderLabel = !aiConfigured
+    ? 'Optional · no key'
+    : aiStatus?.provider_type === 'azure_openai'
+      ? 'Azure OpenAI'
+      : aiStatus?.provider_type === 'azure_foundry'
+        ? 'Azure AI Foundry / GitHub'
+        : 'OpenAI Compatible';
 
   const services: Array<{
     name: string;
@@ -191,14 +276,14 @@ export default function Settings() {
     },
     {
       name: 'Cloud telemetry store',
-      detail: 'PostgreSQL + realtime RLS',
+      detail: 'Neon PostgreSQL + async SQLAlchemy',
       icon: Database,
-      healthy: true,
-      statusLabel: 'Connected',
+      healthy: health?.database === 'ok',
+      statusLabel: health?.database === 'ok' ? 'Connected' : health ? 'Degraded' : 'Checking',
       rows: [
-        { label: 'Tables', value: 'scans, findings, profiles' },
-        { label: 'Bucket', value: 'aegis-storage', safe: true },
-        { label: 'Isolation', value: 'Row level security', safe: true },
+        { label: 'Core tables', value: 'users, workspaces, scans, findings' },
+        { label: 'Inventory & ACL', value: 'workspace_apis, workspace_members', safe: true },
+        { label: 'Isolation', value: 'JWT & workspace scoped', safe: true },
       ],
     },
     {
@@ -212,6 +297,19 @@ export default function Settings() {
         { label: 'Engine quota', value: '4 req / min free' },
         { label: 'Threat feed', value: '70+ antivirus engines' },
         { label: 'Fallback', value: 'DNS & domain heuristics' },
+      ],
+    },
+    {
+      name: 'Azure AI / LLM engine',
+      detail: 'Dynamic category & API advisor',
+      icon: Bot,
+      healthy: aiConfigured,
+      neutral: !aiConfigured,
+      statusLabel: aiProviderLabel,
+      rows: [
+        { label: 'Host', value: aiConfigured ? aiStatus?.endpoint_host || 'Configured' : 'Not configured' },
+        { label: 'Model', value: aiStatus?.model || 'gpt-4o-mini', accent: aiConfigured },
+        { label: 'Classification', value: 'Auto-registers new categories', safe: aiConfigured },
       ],
     },
   ];
@@ -233,15 +331,15 @@ export default function Settings() {
           </p>
         </div>
 
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <div className="flex min-h-9 flex-1 items-center gap-2 border border-line bg-paper px-2.5 sm:flex-initial">
+        <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
+          <div className="flex min-h-10 items-center gap-2.5 rounded-xl border border-line bg-paper px-3 shadow-xs">
             <span
-              className={`h-1.5 w-1.5 shrink-0 ${
-                isLoading ? 'bg-medium' : coreOk ? 'aegis-live-dot' : 'bg-critical'
+              className={`h-2 w-2 rounded-full shrink-0 ${
+                isLoading ? 'bg-medium animate-pulse' : coreOk ? 'bg-safe' : 'bg-critical'
               }`}
               aria-hidden="true"
             />
-            <span className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-muted">
+            <span className="font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-ink">
               {isLoading
                 ? 'Pinging core…'
                 : coreOk
@@ -249,7 +347,7 @@ export default function Settings() {
                   : 'Core unreachable'}
             </span>
             {latencyMs !== null ? (
-              <span className="border-l border-line pl-2 font-mono text-[9.5px] tabular-nums text-forest">
+              <span className="border-l border-line pl-2.5 font-mono text-[11px] font-semibold tabular-nums text-forest">
                 {latencyMs}ms
               </span>
             ) : null}
@@ -257,10 +355,10 @@ export default function Settings() {
 
           <Button
             variant="outline"
-            size="sm"
+            size="md"
             onClick={() => fetchHealth(true)}
             disabled={isRefreshing || isLoading}
-            icon={<RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />}
+            leftIcon={<RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />}
           >
             Re-ping
           </Button>
@@ -268,9 +366,9 @@ export default function Settings() {
       </header>
 
       <nav className="settings-section-nav" aria-label="Settings sections">
-        <a href="#settings-runtime">Service health</a>
-        <a href="#settings-guardrails">Security controls</a>
-        <a href="#settings-environment">Configuration</a>
+        <a href="#settings-runtime" className="settings-nav-tab">Service health</a>
+        <a href="#settings-guardrails" className="settings-nav-tab">Security controls</a>
+        <a href="#settings-environment" className="settings-nav-tab">Configuration</a>
       </nav>
 
       <section id="settings-runtime" aria-labelledby="runtime-heading" className="mt-8">
@@ -289,7 +387,7 @@ export default function Settings() {
           </span>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           {services.map((service) => {
             const Icon = service.icon;
             return (
@@ -363,6 +461,109 @@ export default function Settings() {
               </article>
             );
           })}
+        </div>
+
+        {/* Azure AI Student Plan Diagnostics & Setup */}
+        <div className="aegis-panel mt-4 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-line bg-canvas text-forest">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div>
+                <h3 className="font-display text-[13.5px] font-semibold text-ink">
+                  Azure Student Plan &amp; AI Category Engine
+                </h3>
+                <p className="text-[11.5px] text-muted">
+                  Auto-detects missing API categories, adds them to your catalog &amp; workspace inventory, and recommends comparable APIs.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant={aiConfigured ? 'cyan' : 'warning'} size="xs">
+                {aiConfigured ? `${aiProviderLabel} · ${aiStatus?.model}` : 'Credentials required in .env'}
+              </Badge>
+              <Button
+                variant="secondary"
+                size="xs"
+                isLoading={isTestingAi}
+                disabled={isTestingAi || !aiConfigured}
+                onClick={() => void handleTestAi()}
+                leftIcon={<FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {isTestingAi ? 'Testing…' : 'Test AI model'}
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-3 p-4">
+            {aiTestResult ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-safe/30 bg-safe/10 px-3 py-2 text-[12px] text-safe">
+                <span>
+                  Connected to <strong>{aiTestResult.provider_type}</strong> ({aiTestResult.model}): &ldquo;{aiTestResult.reply}&rdquo;
+                </span>
+                <span className="font-mono text-[10.5px] tabular-nums">{aiTestResult.latency_ms}ms</span>
+              </div>
+            ) : null}
+            {aiTestError ? (
+              <div role="alert" className="rounded-[8px] border border-critical/30 bg-critical/10 px-3 py-2 text-[12px] text-critical">
+                {aiTestError}
+              </div>
+            ) : null}
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="rounded-[8px] border border-line bg-canvas p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-ink">
+                    Option A · Azure OpenAI (backend/.env)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyToClipboard(
+                        'AI_PROVIDER_API_KEY=<your-azure-key>\nAI_PROVIDER_BASE_URL=https://<resource>.openai.azure.com\nAI_MODEL=<deployment-name>\nAI_AZURE_API_VERSION=2024-10-21'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded px-2 py-1 font-mono text-[10px] text-forest hover:bg-paper"
+                  >
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    Copy
+                  </button>
+                </div>
+                <pre className="mt-2 overflow-x-auto font-mono text-[10.5px] leading-relaxed text-muted">
+{`AI_PROVIDER_API_KEY=<azure-openai-key>
+AI_PROVIDER_BASE_URL=https://<resource>.openai.azure.com
+AI_MODEL=<deployment-name>
+AI_AZURE_API_VERSION=2024-10-21`}
+                </pre>
+              </div>
+
+              <div className="rounded-[8px] border border-line bg-canvas p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-ink">
+                    Option B · Azure AI Foundry / GitHub Models
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyToClipboard(
+                        'AI_PROVIDER_API_KEY=<azure-foundry-or-github-token>\nAI_PROVIDER_BASE_URL=https://<resource>.services.ai.azure.com\nAI_MODEL=gpt-4o-mini'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded px-2 py-1 font-mono text-[10px] text-forest hover:bg-paper"
+                  >
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    Copy
+                  </button>
+                </div>
+                <pre className="mt-2 overflow-x-auto font-mono text-[10.5px] leading-relaxed text-muted">
+{`AI_PROVIDER_API_KEY=<foundry-key-or-github-pat>
+AI_PROVIDER_BASE_URL=https://<resource>.services.ai.azure.com
+AI_MODEL=gpt-4o-mini`}
+                </pre>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -516,7 +717,9 @@ export default function Settings() {
                           ? 'success'
                           : v.category === 'Threat Intel'
                             ? 'high'
-                            : 'neutral'
+                            : v.category === 'AI Model'
+                              ? 'cyan'
+                              : 'neutral'
                       }
                       size="xs"
                     >

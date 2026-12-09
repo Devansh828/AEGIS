@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import List, Optional, Tuple
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.finding import Finding
@@ -17,6 +17,7 @@ from app.schemas import (
     HistoryOut,
     ScanSummary,
 )
+from app.services.cache_service import cache
 
 
 async def list_scans(
@@ -31,46 +32,51 @@ async def list_scans(
     if not user_id:
         return HistoryOut(scans=[], total=0, my_total=0, workspace_total=0)
 
-    # 2. Authenticated user: strictly exclude any scan where user_id IS NULL
-    # Personal history is always restricted to the authenticated owner.
-    my_count_stmt = (
-        select(func.count())
-        .select_from(Scan)
-        .where(Scan.user_id == user_id)
-        .where(Scan.workspace_id.is_(None))
-    )
-    my_res = await db.execute(my_count_stmt)
-    my_total = my_res.scalar_one() or 0
+    cache_key = f"history:{user_id}:{scope}:{workspace_id or 'none'}:{limit}:{offset}"
+    cached = await cache.get_json(cache_key)
+    if cached:
+        return HistoryOut(**cached)
 
-    # Workspace history can include scans from other members, but the route
-    # must first verify active workspace membership.
-    workspace_count_stmt = select(func.count()).select_from(Scan)
-    if workspace_id:
-        workspace_count_stmt = workspace_count_stmt.where(Scan.workspace_id == workspace_id)
-    else:
-        workspace_count_stmt = workspace_count_stmt.where(Scan.user_id == user_id)
-    workspace_res = await db.execute(workspace_count_stmt)
-    workspace_total = workspace_res.scalar_one() or 0
+    # 2. Fetch both personal & workspace totals in a single conditional-aggregate query
+    my_cond = (Scan.user_id == user_id) & Scan.workspace_id.is_(None)
+    counts_filter = or_(my_cond, Scan.workspace_id == workspace_id) if workspace_id else my_cond
+    counts_stmt = select(
+        func.count(case((my_cond, Scan.id))),
+        func.count(case((Scan.workspace_id == workspace_id, Scan.id))) if workspace_id else literal(0),
+    ).where(counts_filter)
+    counts_row = (await db.execute(counts_stmt)).one()
+    my_total = int(counts_row[0] or 0)
+    workspace_total = int(counts_row[1] or 0)
 
+    # Workspace history must be strictly scoped to the selected workspace_id.
     query = select(Scan).order_by(desc(Scan.started_at))
     if scope == "my":
-        query = query.where(Scan.user_id == user_id, Scan.workspace_id.is_(None))
+        query = query.where(my_cond)
     elif workspace_id:
         query = query.where(Scan.workspace_id == workspace_id)
     else:
-        query = query.where(Scan.user_id == user_id)
+        empty_out = HistoryOut(
+            scans=[],
+            total=0,
+            my_total=my_total,
+            workspace_total=0,
+        )
+        await cache.set_json(cache_key, empty_out.model_dump(mode="json"), ttl_seconds=30)
+        return empty_out
     total = my_total if scope == "my" else workspace_total
 
     query = query.limit(limit).offset(offset)
     result = await db.execute(query)
     scans = result.scalars().all()
 
-    return HistoryOut(
+    out = HistoryOut(
         scans=[ScanSummary.model_validate(s) for s in scans],
         total=total,
         my_total=my_total,
         workspace_total=workspace_total,
     )
+    await cache.set_json(cache_key, out.model_dump(mode="json"), ttl_seconds=30)
+    return out
 
 
 async def compare_scans(

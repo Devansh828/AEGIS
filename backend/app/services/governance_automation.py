@@ -1,136 +1,123 @@
-"""Evidence-based policy evaluation and finding-to-incident automation using Neon Postgres."""
+"""Evidence-based policy evaluation and automatic incident recording using unified models."""
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-from datetime import datetime, timezone
+import uuid
 from typing import Any
 from urllib.parse import urlparse
-import uuid
 
 from sqlalchemy import select
-from app.database import AsyncSessionLocal
-from app.models.workspace import (
-    Workspace,
-    WorkspaceMember,
-    WorkspaceSecurityPolicy,
-    WorkspaceIncident,
-    WorkspaceNotification,
-)
-from app.models.scan import Scan
+
+from app import database as app_db
+from app.models.workspace import Workspace, WorkspaceIncident
+from app.services.cache_service import cache
 
 logger = logging.getLogger(__name__)
 
-
-async def notify_scan_failure(workspace_id: str | None, user_id: str | None, scan_id: str) -> None:
-    if not workspace_id or not user_id:
-        return
-    try:
-        async with AsyncSessionLocal() as session:
-            # Gather recipients: owner + members
-            recipients = {user_id}
-            ws_res = await session.execute(select(Workspace.owner_id).where(Workspace.id == workspace_id))
-            owner_id = ws_res.scalar_one_or_none()
-            if owner_id:
-                recipients.add(owner_id)
-            members_res = await session.execute(
-                select(WorkspaceMember.user_id).where(
-                    WorkspaceMember.workspace_id == workspace_id,
-                    WorkspaceMember.status == "active",
-                )
-            )
-            for m_uid in members_res.scalars().all():
-                if m_uid:
-                    recipients.add(m_uid)
-
-            for rec in recipients:
-                notif = WorkspaceNotification(
-                    id=str(uuid.uuid4()),
-                    workspace_id=workspace_id,
-                    user_id=rec,
-                    event_type="scan.failed",
-                    title="Workspace scan failed",
-                    body="A scan failed before producing an assessment. Review the scan record for status.",
-                    resource_id=scan_id,
-                )
-                session.add(notif)
-            await session.commit()
-    except Exception as exc:
-        logger.warning("Scan failure notification could not be stored in Neon: %s", exc)
+DEFAULT_BASELINE_POLICIES: list[dict[str, Any]] = [
+    {"id": "baseline-https", "name": "HTTPS transport required", "rule_type": "https_required", "configuration": {}, "enabled": True},
+    {"id": "baseline-hsts", "name": "HSTS required", "rule_type": "hsts_required", "configuration": {}, "enabled": True},
+    {"id": "baseline-score", "name": "Minimum security score 75", "rule_type": "minimum_score", "configuration": {"threshold": 75}, "enabled": True},
+    {"id": "baseline-coverage", "name": "Minimum assessment coverage 75%", "rule_type": "minimum_coverage", "configuration": {"threshold": 75}, "enabled": True},
+]
 
 
-def _checks(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    found: dict[str, dict[str, Any]] = {}
-    for module in (result.get("test_results") or {}).values():
-        for finding in module.get("findings") or []:
-            name = str(finding.get("check") or finding.get("name") or "").lower()
-            if name:
-                found[name] = finding
-    return found
-
-
-def evaluate_policy(policy: WorkspaceSecurityPolicy, scan: dict[str, Any]) -> dict[str, Any]:
-    """Return a conservative outcome; absent evidence is never a pass."""
-    kind = policy.rule_type
-    config = policy.configuration or {}
-    result_json = scan.get("result_json") or {}
-    if isinstance(result_json, str):
+def _extract_findings_by_name(scan: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    raw_json = scan.get("result_json")
+    data: dict[str, Any] = {}
+    if isinstance(raw_json, str) and raw_json:
         try:
-            result_json = json.loads(result_json)
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict):
+                data = parsed
         except Exception:
-            result_json = {}
-    test_results = result_json.get("test_results") or {}
-    findings_by_name = _checks(result_json)
+            data = {}
+    elif isinstance(raw_json, dict):
+        data = raw_json
+
+    findings_map: dict[str, dict[str, Any]] = {}
+    test_results = data.get("test_results") if isinstance(data.get("test_results"), dict) else {}
+    for res in test_results.values():
+        if not isinstance(res, dict):
+            continue
+        for finding in res.get("findings") or []:
+            if not isinstance(finding, dict):
+                continue
+            key = str(finding.get("check") or finding.get("name") or finding.get("title") or "").strip().lower()
+            if key:
+                findings_map[key] = finding
+
+    for finding in scan.get("findings") or []:
+        if isinstance(finding, dict):
+            key = str(finding.get("check") or finding.get("title") or finding.get("name") or "").strip().lower()
+            if key and key not in findings_map:
+                findings_map[key] = finding
+    return findings_map
+
+
+def evaluate_policy(policy: dict[str, Any] | Any, scan: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate a security policy rule against observed scan evidence."""
+    kind = policy.get("rule_type") if isinstance(policy, dict) else getattr(policy, "rule_type", "")
+    config = (policy.get("configuration") if isinstance(policy, dict) else getattr(policy, "configuration", None)) or {}
+    target_url = str(scan.get("target_url") or scan.get("url") or "")
+    findings_by_name = _extract_findings_by_name(scan)
+
     outcome = "compliant"
-    why = ""
+    why = "Observed evidence satisfies this policy requirement."
 
     if kind == "https_required":
-        target = str(scan.get("url") or scan.get("target_url") or "")
-        parsed = urlparse(target)
-        if parsed.scheme.lower() != "https":
+        scheme = urlparse(target_url).scheme.lower()
+        if scheme != "https":
             outcome = "non_compliant"
-            why = "Endpoint does not use HTTPS scheme."
-
-    elif kind == "minimum_tls":
-        tls_finding = findings_by_name.get("tls_version") or findings_by_name.get("tls version")
-        evidence = str(tls_finding.get("evidence") or "") if tls_finding else ""
-        required = str(config.get("minimum_version", "1.3"))
-        if required == "1.3" and "TLSv1.3" not in evidence:
-            outcome = "non_compliant"
-            why = f"TLS 1.3 is required by workspace policy; detected: {evidence or 'TLS < 1.3'}."
+            why = f"Target endpoint uses '{scheme or 'unknown'}' instead of HTTPS."
 
     elif kind == "hsts_required":
         hsts = findings_by_name.get("strict-transport-security") or findings_by_name.get("hsts")
-        if not hsts or hsts.get("status") != "pass":
+        if not hsts:
+            outcome = "inconclusive"
+            why = "HSTS control evidence was not collected in this scan."
+        elif hsts.get("status") != "pass":
             outcome = "non_compliant"
             why = "Strict-Transport-Security header is missing or misconfigured."
 
     elif kind == "csp_required":
         csp = findings_by_name.get("content-security-policy") or findings_by_name.get("csp")
-        if not csp or csp.get("status") != "pass":
+        if not csp:
+            outcome = "inconclusive"
+            why = "Content-Security-Policy evidence was not collected in this scan."
+        elif csp.get("status") != "pass":
             outcome = "non_compliant"
             why = "Content-Security-Policy header is missing or non-compliant."
 
     elif kind == "content_type_options_required":
         cto = findings_by_name.get("x-content-type-options")
-        if not cto or cto.get("status") != "pass":
+        if not cto:
+            outcome = "inconclusive"
+            why = "X-Content-Type-Options evidence was not collected in this scan."
+        elif cto.get("status") != "pass":
             outcome = "non_compliant"
             why = "X-Content-Type-Options: nosniff header is missing."
 
     elif kind == "minimum_score":
-        threshold = float(config.get("threshold", 80.0))
-        score = scan.get("score")
-        if score is None or float(score) < threshold:
+        threshold = float(config.get("threshold", 75.0))
+        score = scan.get("score") if scan.get("score") is not None else scan.get("assessment_score")
+        if score is None:
+            outcome = "inconclusive"
+            why = "Scan assessment score is unavailable."
+        elif float(score) < threshold:
             outcome = "non_compliant"
-            why = f"Assessment score {score if score is not None else 'N/A'} is below required threshold {threshold}."
+            why = f"Assessment score {score} is below required threshold {threshold}."
 
     elif kind == "minimum_coverage":
         min_cov = float(config.get("threshold", 75.0))
         cov = scan.get("assessment_coverage")
-        if cov is None or float(cov) < min_cov:
+        if cov is None:
+            outcome = "inconclusive"
+            why = "Assessment coverage is unavailable."
+        elif float(cov) < min_cov:
             outcome = "non_compliant"
-            why = f"Assessment coverage {cov if cov is not None else 'N/A'}% is below required {min_cov}%."
+            why = f"Assessment coverage {cov}% is below required {min_cov}%."
 
     elif kind == "maximum_critical_findings":
         limit = int(config.get("limit", 0))
@@ -140,73 +127,72 @@ def evaluate_policy(policy: WorkspaceSecurityPolicy, scan: dict[str, Any]) -> di
             why = f"Detected {criticals} critical findings (policy allows maximum {limit})."
 
     elif kind == "scan_frequency_days":
-        max_days = float(config.get("days", 30))
         days = scan.get("days_since_previous_scan")
-        if days is not None and days > max_days:
+        if days is None:
+            outcome = "inconclusive"
+            why = "Insufficient scan history to evaluate scan cadence."
+        elif days > float(config.get("days", 30)):
             outcome = "non_compliant"
-            why = f"{days:.1f} days elapsed since previous scan (policy limit: {max_days:.0f} days)."
+            why = f"{days:.1f} days elapsed since previous scan."
 
-    return {"outcome": outcome, "reason": why[:2000], "evidence": {"policy_type": kind, "scan_id": scan.get("id")}}
+    else:
+        outcome = "inconclusive"
+        why = f"Policy rule '{kind}' requires additional evidence."
+
+    return {
+        "outcome": outcome,
+        "reason": why[:2000],
+        "evidence": {"policy_type": kind, "scan_id": scan.get("id")},
+    }
+
+
+def resolve_workspace_policies(workspace: Workspace | None) -> list[dict[str, Any]]:
+    """Return enabled workspace policy rules, falling back to baseline rules if unset."""
+    raw = (workspace.policies if workspace and isinstance(workspace.policies, list) else []) or []
+    active = [p for p in raw if isinstance(p, dict) and p.get("enabled", True)]
+    return active if active else DEFAULT_BASELINE_POLICIES
 
 
 async def process_workspace_scan(scan: dict[str, Any], findings: list[dict[str, Any]]) -> None:
-    """Evaluate policies and record notifications and incidents in Neon."""
-    workspace_id, user_id = scan.get("workspace_id"), scan.get("user_id")
-    if not workspace_id or not user_id:
+    """Create persistent incidents for high/critical workspace findings."""
+    workspace_id = scan.get("workspace_id")
+    user_id = scan.get("user_id")
+    if not workspace_id:
         return
 
     try:
-        async with AsyncSessionLocal() as session:
-            # 1. Fetch active policies for this workspace
-            policies_res = await session.execute(
-                select(WorkspaceSecurityPolicy).where(
-                    WorkspaceSecurityPolicy.workspace_id == workspace_id,
-                    WorkspaceSecurityPolicy.enabled == True,
-                )
-            )
-            policies = policies_res.scalars().all()
-
-            # 2. Evaluate policies
-            for policy in policies:
-                evaluation = evaluate_policy(policy, {**scan, "findings": findings})
-                if evaluation["outcome"] == "non_compliant" and policy.alert_on_violation:
-                    notif = WorkspaceNotification(
-                        id=str(uuid.uuid4()),
-                        workspace_id=workspace_id,
-                        user_id=user_id,
-                        event_type="policy.violation",
-                        title=f"Policy violation: {policy.name}",
-                        body=evaluation["reason"],
-                        resource_id=policy.id,
-                    )
-                    session.add(notif)
-
-            # 3. Create incidents for High/Critical findings
+        async with app_db.AsyncSessionLocal() as session:
+            created_any = False
             for finding in findings:
                 severity = str(finding.get("severity", "")).lower()
-                if severity in {"high", "critical"}:
-                    title = finding.get("title", "High/Critical Vulnerability")
-                    # Check for existing open incident for same scan & title
-                    existing = await session.execute(
-                        select(WorkspaceIncident).where(
-                            WorkspaceIncident.workspace_id == workspace_id,
-                            WorkspaceIncident.related_scan_id == scan["id"],
-                            WorkspaceIncident.title == title,
-                        )
+                if severity not in {"high", "critical"}:
+                    continue
+                title = str(finding.get("title") or "High/Critical Vulnerability")[:240]
+                existing = await session.execute(
+                    select(WorkspaceIncident).where(
+                        WorkspaceIncident.workspace_id == workspace_id,
+                        WorkspaceIncident.related_scan_id == scan["id"],
+                        WorkspaceIncident.title == title,
                     )
-                    if not existing.scalar_one_or_none():
-                        incident = WorkspaceIncident(
-                            id=str(uuid.uuid4()),
-                            workspace_id=workspace_id,
-                            related_scan_id=scan["id"],
-                            title=title,
-                            description=finding.get("description") or finding.get("evidence"),
-                            severity=severity,
-                            status="open",
-                            created_by=user_id,
-                        )
-                        session.add(incident)
-
+                )
+                if existing.scalar_one_or_none():
+                    continue
+                session.add(
+                    WorkspaceIncident(
+                        id=str(uuid.uuid4()),
+                        workspace_id=workspace_id,
+                        related_scan_id=scan["id"],
+                        title=title,
+                        description=finding.get("description") or finding.get("evidence"),
+                        severity=severity,
+                        status="open",
+                        created_by=user_id,
+                    )
+                )
+                created_any = True
             await session.commit()
+            if created_any:
+                await cache.delete(f"ws:incidents:{workspace_id}")
+                await cache.delete_prefix(f"ws:analytics:{workspace_id}:")
     except Exception as exc:
         logger.warning("Workspace scan governance processing failed: %s", exc)
