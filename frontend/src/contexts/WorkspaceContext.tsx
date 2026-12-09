@@ -20,12 +20,14 @@ import toast from 'react-hot-toast';
 interface WorkspaceContextType {
   workspaces: Workspace[];
   currentWorkspace: Workspace | null;
+  isPersonalMode: boolean;
   members: WorkspaceMember[];
   invitations: WorkspaceInvitation[];
   isLoading: boolean;
   workspaceError: string | null;
   isOwnerOrAdmin: boolean;
   setCurrentWorkspace: (ws: Workspace | null) => void;
+  selectWorkspaceById: (workspaceId: string | null) => void;
   refreshWorkspaces: () => Promise<Workspace[]>;
   refreshInvitations: () => Promise<void>;
   createWorkspace: (name: string, description?: string) => Promise<Workspace>;
@@ -40,9 +42,11 @@ interface WorkspaceContextType {
 const WorkspaceContext = createContext<WorkspaceContextType | undefined>(undefined);
 
 const ACTIVE_WS_KEY = 'aegis_active_workspace_id';
+const PERSONAL_MODE_VALUE = 'personal';
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const userId = user?.id ?? null;
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [currentWorkspace, setCurrentWorkspaceState] = useState<Workspace | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
@@ -50,14 +54,26 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
-  const setCurrentWorkspace = (ws: Workspace | null) => {
+  const setCurrentWorkspace = useCallback((ws: Workspace | null) => {
     setCurrentWorkspaceState(ws);
     if (ws?.id) {
       localStorage.setItem(ACTIVE_WS_KEY, ws.id);
     } else {
-      localStorage.removeItem(ACTIVE_WS_KEY);
+      localStorage.setItem(ACTIVE_WS_KEY, PERSONAL_MODE_VALUE);
     }
-  };
+  }, []);
+
+  const selectWorkspaceById = useCallback(
+    (workspaceId: string | null) => {
+      if (!workspaceId || workspaceId === PERSONAL_MODE_VALUE) {
+        setCurrentWorkspace(null);
+        return;
+      }
+      const match = workspaces.find((w) => w.id === workspaceId) ?? null;
+      setCurrentWorkspace(match);
+    },
+    [workspaces, setCurrentWorkspace],
+  );
 
   const loadMembers = useCallback(async (wsId: string) => {
     try {
@@ -70,7 +86,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshInvitations = useCallback(async () => {
-    if (!user) {
+    if (!userId) {
       setInvitations([]);
       return;
     }
@@ -82,12 +98,15 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setInvitations([]);
       setWorkspaceError(explainWorkspaceError(err));
     }
-  }, [user]);
+  }, [userId]);
 
   const refreshWorkspaces = useCallback(async (): Promise<Workspace[]> => {
-    if (!user) {
+    if (authLoading) {
+      return [];
+    }
+    if (!userId) {
       setWorkspaces([]);
-      setCurrentWorkspace(null);
+      setCurrentWorkspaceState(null);
       setMembers([]);
       setInvitations([]);
       setWorkspaceError(null);
@@ -105,9 +124,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setWorkspaces(list);
       setInvitations(invites);
 
-      // Select active workspace from localStorage or default to first
+      // Select active workspace from localStorage, honoring explicit Personal mode
       const savedId = localStorage.getItem(ACTIVE_WS_KEY);
-      const match = list.find((w) => w.id === savedId) || list[0] || null;
+      const match =
+        savedId === PERSONAL_MODE_VALUE
+          ? null
+          : list.find((w) => w.id === savedId) || list[0] || null;
 
       setCurrentWorkspace(match);
       return list;
@@ -119,7 +141,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [authLoading, userId, setCurrentWorkspace]);
 
   useEffect(() => {
     refreshWorkspaces();
@@ -134,7 +156,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, [currentWorkspace?.id, loadMembers]);
 
   const createWorkspace = async (name: string, description?: string): Promise<Workspace> => {
-    const ws = await apiCreateWorkspace(name, description);
+    const ws = await apiCreateWorkspace(name, undefined, description);
     toast.success(`Workspace "${ws.name}" created!`);
     setWorkspaces((current) => [ws, ...current.filter((item) => item.id !== ws.id)]);
     setCurrentWorkspace(ws);
@@ -155,7 +177,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     await apiAcceptInvitation(invitationId);
     toast.success(`Joined workspace ${invite?.workspace_name ? `"${invite.workspace_name}"` : ''}!`);
     const refreshed = await refreshWorkspaces();
-    await refreshInvitations();
     if (invite?.workspace_id) {
       const found = refreshed.find((w) => w.id === invite.workspace_id);
       if (found) setCurrentWorkspace(found);
@@ -170,14 +191,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const removeMember = async (memberId: string): Promise<void> => {
     if (!currentWorkspace) return;
-    await apiRemoveMember(memberId);
+    await apiRemoveMember(memberId, currentWorkspace.id);
     toast.success('Member removed');
     await loadMembers(currentWorkspace.id);
   };
 
   const updateMemberRole = async (memberId: string, role: WorkspaceAssignableRole): Promise<void> => {
     if (!currentWorkspace) return;
-    await apiUpdateRole(memberId, role);
+    await apiUpdateRole(memberId, role, currentWorkspace.id);
     toast.success('Member role updated');
     await loadMembers(currentWorkspace.id);
   };
@@ -186,6 +207,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (!currentWorkspace) return;
     await apiDeleteWorkspace(currentWorkspace.id);
     toast.success('Workspace deleted');
+    localStorage.removeItem(ACTIVE_WS_KEY);
     await refreshWorkspaces();
   };
 
@@ -200,12 +222,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       value={{
         workspaces,
         currentWorkspace,
+        isPersonalMode: currentWorkspace === null,
         members,
         invitations,
         isLoading,
         workspaceError,
         isOwnerOrAdmin,
         setCurrentWorkspace,
+        selectWorkspaceById,
         refreshWorkspaces,
         refreshInvitations,
         createWorkspace,

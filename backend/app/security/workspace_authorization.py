@@ -1,17 +1,19 @@
-"""Workspace membership lookup and centralized permission checks."""
+"""Workspace membership lookup and centralized permission checks with caching."""
 from __future__ import annotations
 
 from enum import Enum
 from uuid import UUID
 
-import httpx
 from fastapi import HTTPException, status
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import database as app_db
 from app.api.auth import UserContext
 from app.config import get_settings
 from app.models.scan import Scan
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from app.models.workspace import Workspace, WorkspaceMember
+from app.services.cache_service import cache
 
 
 class Permission(str, Enum):
@@ -27,8 +29,6 @@ class Permission(str, Enum):
     MANAGE_WORKSPACE = "workspace.manage"
 
 
-# Role capability mappings. "member" maps to the initial
-# Security Analyst capability set.
 ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
     "owner": frozenset(Permission),
     "admin": frozenset({
@@ -48,47 +48,80 @@ ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
 }
 
 
-async def workspace_role(workspace_id: str, user: UserContext) -> str:
-    """Resolve owner or active member role directly from Neon PostgreSQL."""
+async def _resolve_workspace_role(
+    session: AsyncSession,
+    normalized_workspace_id: str,
+    user: UserContext,
+) -> str:
+    membership_filter = WorkspaceMember.user_id == user.id
+    if user.email:
+        membership_filter = or_(
+            WorkspaceMember.user_id == user.id,
+            (WorkspaceMember.user_id.is_(None)) & (WorkspaceMember.email == user.email.lower().strip()),
+        )
+
+    stmt = (
+        select(Workspace.owner_id, WorkspaceMember)
+        .outerjoin(
+            WorkspaceMember,
+            (WorkspaceMember.workspace_id == Workspace.id)
+            & (WorkspaceMember.status == "active")
+            & membership_filter,
+        )
+        .where(Workspace.id == normalized_workspace_id)
+        .limit(1)
+    )
+    row = (await session.execute(stmt)).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+
+    owner_id, member = row[0], row[1]
+    if owner_id == user.id:
+        return "owner"
+
+    if member and member.user_id is None:
+        member.user_id = user.id
+        await session.commit()
+    if not member:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not an active workspace member.")
+    if member.role not in ROLE_PERMISSIONS:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Workspace role is not recognized.")
+    return member.role
+
+
+async def workspace_role(
+    workspace_id: str,
+    user: UserContext,
+    db: AsyncSession | None = None,
+) -> str:
+    """Resolve owner or active member role using cache + single-query DB fallback."""
     try:
         normalized_workspace_id = str(UUID(workspace_id))
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=404, detail="Workspace not found.") from exc
 
-    from app.database import AsyncSessionLocal
-    from app.models.workspace import Workspace, WorkspaceMember
+    cache_key = cache.rbac_key(normalized_workspace_id, user.id)
+    cached_role = await cache.get_json(cache_key)
+    if isinstance(cached_role, str) and cached_role in ROLE_PERMISSIONS:
+        return cached_role
 
-    async with AsyncSessionLocal() as session:
-        # Check workspace and ownership
-        ws_res = await session.execute(select(Workspace).where(Workspace.id == normalized_workspace_id))
-        ws = ws_res.scalar_one_or_none()
-        if not ws:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        if ws.owner_id == user.id:
-            return "owner"
+    if db is not None:
+        role = await _resolve_workspace_role(db, normalized_workspace_id, user)
+    else:
+        async with app_db.AsyncSessionLocal() as session:
+            role = await _resolve_workspace_role(session, normalized_workspace_id, user)
 
-        # Check membership
-        mem_res = await session.execute(
-            select(WorkspaceMember).where(
-                WorkspaceMember.workspace_id == normalized_workspace_id,
-                WorkspaceMember.user_id == user.id,
-                WorkspaceMember.status == "active",
-            )
-        )
-        member = mem_res.scalar_one_or_none()
-        if not member:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not an active workspace member.")
-        if member.role not in ROLE_PERMISSIONS:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Workspace role is not recognized.")
-        return member.role
+    await cache.set_json(cache_key, role, ttl_seconds=get_settings().rbac_cache_ttl_seconds)
+    return role
 
 
 async def require_workspace_permission(
     workspace_id: str,
     user: UserContext,
     permission: Permission,
+    db: AsyncSession | None = None,
 ) -> str:
-    role = await workspace_role(workspace_id, user)
+    role = await workspace_role(workspace_id, user, db=db)
     if permission not in ROLE_PERMISSIONS[role]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your workspace role cannot perform this action.")
     return role
@@ -101,12 +134,7 @@ async def get_authorized_scan(
     *,
     write: bool = False,
 ) -> Scan:
-    """Load a scan only when the caller owns it or belongs to its workspace.
-
-    An unowned, non-workspace guest scan uses its random UUID as a bearer
-    capability, preserving the existing guest results and refinement workflow.
-    Workspace and authenticated personal scans always require identity checks.
-    """
+    """Load a scan only when the caller owns it or belongs to its workspace."""
     result = await db.execute(select(Scan).where(Scan.id == scan_id))
     scan = result.scalar_one_or_none()
     if scan is None:
@@ -119,6 +147,7 @@ async def get_authorized_scan(
             scan.workspace_id,
             user,
             Permission.RUN_SCAN if write else Permission.VIEW,
+            db=db,
         )
         return scan
 

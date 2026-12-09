@@ -1,11 +1,13 @@
 // src/App.tsx — Application router with auth protection
 
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { WorkspaceProvider } from './contexts/WorkspaceContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Layout from './components/Layout';
+import BrandLogo from './components/BrandLogo';
+import { ThemeToggle } from './components/ui';
 import LandingPage from './pages/LandingPage';
 import AuthPage from './pages/AuthPage';
 import AuthCallback from './pages/AuthCallback';
@@ -18,6 +20,25 @@ import OperationScan from './pages/OperationScan';
 import Settings from './pages/Settings';
 import Recommendations from './pages/Recommendations';
 
+function GuestHeader({ subtitle }: { subtitle: string }) {
+  return (
+    <header className="border-b border-line bg-paper/95 backdrop-blur-md">
+      <div className="aegis-container flex h-16 items-center justify-between gap-4">
+        <BrandLogo to="/" size="sm" subtitle={subtitle} />
+        <div className="flex items-center gap-2.5">
+          <ThemeToggle />
+          <Link
+            to="/auth"
+            className="inline-flex min-h-10 items-center rounded-[10px] border border-line-strong bg-paper px-3.5 text-[13px] font-medium text-ink transition-colors hover:bg-elevated"
+          >
+            Sign in
+          </Link>
+        </div>
+      </div>
+    </header>
+  );
+}
+
 function ScanRoute() {
   const { session } = useAuth();
   return session ? (
@@ -26,6 +47,7 @@ function ScanRoute() {
     </Layout>
   ) : (
     <div className="aegis-shell">
+      <GuestHeader subtitle="ASSESSMENT REPORT" />
       <main id="main-content" tabIndex={-1} className="focus:outline-none">
         <ScanResults />
       </main>
@@ -41,6 +63,7 @@ function RecommendationsRoute() {
     </Layout>
   ) : (
     <div className="aegis-shell">
+      <GuestHeader subtitle="RECOMMENDATIONS" />
       <main id="main-content" tabIndex={-1} className="focus:outline-none">
         <Recommendations />
       </main>

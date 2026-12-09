@@ -17,6 +17,7 @@ import ReactFlow, {
 import 'reactflow/dist/style.css';
 import Dagre from '@dagrejs/dagre';
 import type { FlowGraph, FlowNodeData } from '../types';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import {
   Network,
   Globe,
@@ -341,6 +342,7 @@ interface DrawerProps {
 }
 
 function DetailDrawer({ node, onClose }: DrawerProps) {
+  const drawerRef = useFocusTrap<HTMLDivElement>({ active: Boolean(node), onClose, lockScroll: false });
   if (!node) return null;
   const data = node.data as FlowNodeData;
   const config = getStatusConfig(data.stage_status);
@@ -348,7 +350,7 @@ function DetailDrawer({ node, onClose }: DrawerProps) {
 
   return (
     <div className="aegis-flow-drawer-overlay" onClick={onClose}>
-      <div className="aegis-flow-drawer" role="dialog" aria-modal="true" aria-label={`${node.label} flow details`} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+      <div ref={drawerRef} className="aegis-flow-drawer" role="dialog" aria-modal="true" aria-label={`${node.label} flow details`} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="aegis-flow-drawer-header" style={{ borderBottomColor: config.border }}>
           <div className="flex items-center gap-2.5">
@@ -553,7 +555,7 @@ function FlowDiagramInner({ flow }: Props) {
       animated: e.animated,
       type: 'smoothstep',
       style: { ...DEFAULT_EDGE_STYLE, ...(e.style || {}) },
-      labelStyle: { fill: 'var(--color-muted)', fontSize: 11, fontWeight: 600, fontFamily: 'IBM Plex Mono, monospace' },
+      labelStyle: { fill: 'var(--color-muted)', fontSize: 11, fontWeight: 600, fontFamily: 'var(--font-mono)' },
       labelBgStyle: { fill: 'var(--color-paper)', fillOpacity: 0.95 },
       labelBgPadding: [8, 5] as [number, number],
       labelBgBorderRadius: 6,
@@ -606,6 +608,9 @@ function FlowDiagramInner({ flow }: Props) {
           proOptions={{ hideAttribution: true }}
           edgesFocusable={false}
           nodesConnectable={false}
+          onError={(id, message) => {
+            if (id !== '002') console.warn(message);
+          }}
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--color-line)" />
           <Controls

@@ -4,7 +4,7 @@ import { Mail, Lock, Eye, EyeOff, ArrowRight, Loader2, User, ArrowLeft, ShieldCh
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import BrandLogo from '../components/BrandLogo';
-import { ThemeToggle } from '../components/ui';
+import { ThemeToggle, SkipLink } from '../components/ui';
 import toast from 'react-hot-toast';
 
 type AuthMode = 'signin' | 'signup';
@@ -133,6 +133,7 @@ export default function AuthPage() {
 
   return (
     <div className="relative min-h-screen bg-canvas text-ink page-auth">
+      <SkipLink />
       <div className="grid min-h-screen w-full lg:grid-cols-[1.1fr_1fr]">
         {/* Left Column: Brand Context & Ledger Details (Desktop) */}
         <aside className="relative hidden overflow-hidden border-r border-line bg-elevated/40 p-10 lg:flex lg:flex-col lg:justify-between xl:p-14">
@@ -151,11 +152,11 @@ export default function AuthPage() {
 
           <div className="relative z-10 my-auto max-w-[32rem] py-10">
             <p className="aegis-eyebrow">Restricted workspace</p>
-            <h1 className="mt-3 font-sans text-4xl font-bold leading-[1.1] tracking-[-0.03em] text-ink xl:text-5xl">
+            <p className="mt-3 font-sans text-4xl font-bold leading-[1.1] tracking-[-0.03em] text-ink xl:text-5xl">
               Every scan is a record.
               <br />
               Every record is evidence.
-            </h1>
+            </p>
             <p className="mt-4 max-w-[42ch] text-[14.5px] leading-relaxed text-muted">
               Sign in to run probes, keep an auditable history, and coordinate remediation with your team.
             </p>
@@ -253,7 +254,7 @@ export default function AuthPage() {
               {inlineError ? (
                 <div
                   role="alert"
-                  className="mb-4 flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-600 dark:text-red-400"
+                  className="mb-4 flex items-start gap-2.5 rounded-xl border border-critical/30 bg-critical/10 p-3 text-[13px] text-critical"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <span className="flex-1 leading-snug">{inlineError}</span>
@@ -328,13 +329,13 @@ export default function AuthPage() {
                         if (inlineError) setInlineError(null);
                       }}
                       required
-                      className={`${iconFieldClass} pr-11`}
+                      className={`${iconFieldClass} pr-12`}
                     />
                     <button
                       type="button"
                       disabled={loading}
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-muted transition-colors hover:bg-elevated hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
+                      className="absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg text-muted transition-colors hover:bg-elevated hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
@@ -393,7 +394,7 @@ export default function AuthPage() {
                   id="auth-mode-toggle"
                   type="button"
                   onClick={toggleMode}
-                  className="font-semibold text-forest underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-forest"
+                  className="inline-flex min-h-8 items-center px-1 font-semibold text-forest underline decoration-line-strong underline-offset-4 transition-colors hover:decoration-forest"
                 >
                   {isSignUp ? 'Sign in instead' : 'Create one'}
                 </button>

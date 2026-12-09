@@ -123,9 +123,20 @@ def test_valid_manual_category_accepted():
     assert validated == ApiCategory.PAYMENT
 
 
+def test_dynamic_custom_category_registered():
+    from app.services.api_category_service import get_registered_categories_snapshot
+
+    validated = validate_manual_category("Blockchain & Web3 API")
+    assert validated == "Blockchain & Web3 API"
+    assert "Blockchain & Web3 API" in get_registered_categories_snapshot()
+
+
 def test_invalid_manual_category_raises():
     with pytest.raises(ValueError, match="Invalid category"):
-        validate_manual_category("Blockchain API")
+        validate_manual_category("<script>alert(1)</script>")
+
+    with pytest.raises(ValueError, match="Invalid category"):
+        validate_manual_category(" ")
 
 
 def test_all_categories_valid():

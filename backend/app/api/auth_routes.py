@@ -19,6 +19,7 @@ from app.api.auth import UserContext, create_access_token, get_current_user, has
 from app.config import get_settings
 from app.database import get_db
 from app.models.user import User
+from app.services.cache_service import cache
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -99,6 +100,11 @@ async def signin(payload: SignInRequest, db: AsyncSession = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 async def get_me(user_ctx: UserContext = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Get the profile of the currently authenticated user."""
+    cache_key = f"auth:me:{user_ctx.id}"
+    cached = await cache.get_json(cache_key)
+    if cached:
+        return UserOut(**cached)
+
     result = await db.execute(select(User).where(User.id == user_ctx.id))
     user = result.scalar_one_or_none()
 
@@ -120,7 +126,9 @@ async def get_me(user_ctx: UserContext = Depends(get_current_user), db: AsyncSes
         await db.commit()
         await db.refresh(user)
 
-    return UserOut.model_validate(user)
+    out = UserOut.model_validate(user)
+    await cache.set_json(cache_key, out.model_dump(mode="json"), ttl_seconds=120)
+    return out
 
 
 # ── Google OAuth ──────────────────────────────────────────────────────────────
@@ -211,6 +219,7 @@ async def google_oauth_callback(
 
     await db.commit()
     await db.refresh(user)
+    await cache.invalidate_user_caches(user.id)
 
     jwt_token = create_access_token(user.id, user.email)
     frontend = cfg.frontend_url.rstrip("/")
@@ -317,6 +326,7 @@ async def github_oauth_callback(
 
     await db.commit()
     await db.refresh(user)
+    await cache.invalidate_user_caches(user.id)
 
     jwt_token = create_access_token(user.id, user.email)
     frontend = cfg.frontend_url.rstrip("/")

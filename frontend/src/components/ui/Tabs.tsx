@@ -69,15 +69,22 @@ export function Tabs({ tabs, value, defaultValue, onValueChange, ariaLabel = 'Co
           );
         })}
       </div>
-      <div
-        id={`${generatedId}-panel-${activeTab.value}`}
-        role="tabpanel"
-        aria-labelledby={`${generatedId}-tab-${activeTab.value}`}
-        tabIndex={0}
-        className="pt-4 outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
-      >
-        {activeTab.content}
-      </div>
+      {tabs.map((tab) => {
+        const selected = tab.value === activeTab.value;
+        return (
+          <div
+            key={tab.value}
+            id={`${generatedId}-panel-${tab.value}`}
+            role="tabpanel"
+            aria-labelledby={`${generatedId}-tab-${tab.value}`}
+            tabIndex={selected ? 0 : -1}
+            hidden={!selected}
+            className="pt-4 outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
+          >
+            {selected ? tab.content : null}
+          </div>
+        );
+      })}
     </div>
   );
 }

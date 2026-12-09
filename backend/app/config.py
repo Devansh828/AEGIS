@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "sqlite+aiosqlite:///./api_sentinel.db"
 
+    # Caching & Redis (optional; falls back automatically to in-process TTL cache)
+    redis_url: str = ""
+    redis_key_prefix: str = "aegis:"
+    cache_default_ttl_seconds: int = 60
+    rbac_cache_ttl_seconds: int = 60
+    analytics_cache_ttl_seconds: int = 60
+
     # Scanner limits
     scan_latency_samples: int = 5
     max_response_bytes: int = 524_288  # 512 KB
@@ -57,10 +64,13 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 1440  # 1 day (24 hours)
 
-    # Optional evidence-grounded AI provider (OpenAI-compatible Chat Completions API).
+    # Optional evidence-grounded AI provider (Azure OpenAI, Azure AI Foundry, GitHub Models, or OpenAI-compatible).
     ai_provider_api_key: str = ""
     ai_provider_base_url: str = "https://api.openai.com/v1"
     ai_model: str = "gpt-4o-mini"
+    ai_provider_type: str = "auto"  # auto | azure_openai | azure_foundry | openai
+    ai_azure_api_version: str = "2024-10-21"
+    ai_azure_deployment: str = ""
 
     @property
     def cors_origins(self) -> List[str]:
@@ -75,6 +85,24 @@ class Settings(BaseSettings):
         return bool(self.google_safe_browsing_api_key)
 
 
-@lru_cache(maxsize=1)
-def get_settings() -> Settings:
+@lru_cache(maxsize=2)
+def _load_settings_for_env(_env_sig: tuple[int, int]) -> Settings:
     return Settings()
+
+
+def _env_signature() -> tuple[int, int]:
+    sig: list[int] = []
+    for path in (_ENV_FILE, _ROOT_ENV_FILE):
+        try:
+            sig.append(path.stat().st_mtime_ns)
+        except OSError:
+            sig.append(0)
+    return (sig[0], sig[1])
+
+
+def get_settings() -> Settings:
+    """Return Settings, automatically refreshing when .env files change on disk."""
+    return _load_settings_for_env(_env_signature())
+
+
+get_settings.cache_clear = _load_settings_for_env.cache_clear  # type: ignore[attr-defined]

@@ -2,28 +2,52 @@
 // Displays the auto-detected API category and lets the user correct it.
 
 import { useEffect, useState, useCallback } from 'react';
-import { Tag, ChevronDown, Check, AlertTriangle, Cpu, Info } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  ChevronDown,
+  Cloud,
+  CloudSun,
+  Cpu,
+  CreditCard,
+  Database,
+  HelpCircle,
+  Info,
+  KeyRound,
+  Link2,
+  MapPin,
+  MessageSquare,
+  Plus,
+  Sparkles,
+  Tag,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
-import { getApiCategory, correctApiCategory, listApiCategories } from '../services/api';
-import { Badge, Spinner } from './ui';
+import {
+  getApiCategory,
+  correctApiCategory,
+  detectApiCategoryWithAi,
+  listApiCategories,
+} from '../services/api';
+import { Badge, Button, Spinner } from './ui';
 import type { ApiCategoryResult } from '../types';
 
 // ── Category icon / colour mapping ─────────────────────────────────────────────
 
 const CATEGORY_META: Record<
   string,
-  { emoji: string; badgeVariant: 'cyan' | 'emerald' | 'amber' | 'neutral' | 'blue' }
+  { icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean }>; badgeVariant: 'cyan' | 'emerald' | 'amber' | 'neutral' | 'blue' }
 > = {
-  'AI / LLM API':                   { emoji: '🤖', badgeVariant: 'cyan' },
-  'Payment API':                    { emoji: '💳', badgeVariant: 'emerald' },
-  'Weather API':                    { emoji: '🌦️', badgeVariant: 'blue' },
-  'Maps / Location API':            { emoji: '🗺️', badgeVariant: 'blue' },
-  'Communication / Messaging API':  { emoji: '💬', badgeVariant: 'amber' },
-  'Authentication / Identity API':  { emoji: '🔑', badgeVariant: 'amber' },
-  'Cloud Storage API':              { emoji: '☁️', badgeVariant: 'neutral' },
-  'Database API':                   { emoji: '🗄️', badgeVariant: 'neutral' },
-  'General REST API':               { emoji: '🔗', badgeVariant: 'neutral' },
-  'Unknown / Unclassified':         { emoji: '❓', badgeVariant: 'neutral' },
+  'AI / LLM API':                   { icon: Bot, badgeVariant: 'cyan' },
+  'Payment API':                    { icon: CreditCard, badgeVariant: 'emerald' },
+  'Weather API':                    { icon: CloudSun, badgeVariant: 'blue' },
+  'Maps / Location API':            { icon: MapPin, badgeVariant: 'blue' },
+  'Communication / Messaging API':  { icon: MessageSquare, badgeVariant: 'amber' },
+  'Authentication / Identity API':  { icon: KeyRound, badgeVariant: 'amber' },
+  'Cloud Storage API':              { icon: Cloud, badgeVariant: 'neutral' },
+  'Database API':                   { icon: Database, badgeVariant: 'neutral' },
+  'General REST API':               { icon: Link2, badgeVariant: 'neutral' },
+  'Unknown / Unclassified':         { icon: HelpCircle, badgeVariant: 'neutral' },
 };
 
 function confidenceBar(conf: number) {
@@ -45,14 +69,21 @@ function confidenceBar(conf: number) {
 interface ApiCategoryPanelProps {
   scanId: string;
   scanStatus: string;
+  onCategoryUpdated?: (cat: ApiCategoryResult) => void;
 }
 
-export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPanelProps) {
+export default function ApiCategoryPanel({
+  scanId,
+  scanStatus,
+  onCategoryUpdated,
+}: ApiCategoryPanelProps) {
   const [result, setResult] = useState<ApiCategoryResult | null>(null);
   const [allCategories, setAllCategories] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isDetectingAi, setIsDetectingAi] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -73,20 +104,72 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
     }
   }, [scanId, scanStatus]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    const onExternalUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ scanId?: string; source?: string }>).detail;
+      if (detail?.scanId === scanId && detail?.source !== 'category-panel') {
+        void load();
+      }
+    };
+    window.addEventListener('aegis:category-updated', onExternalUpdate);
+    return () => window.removeEventListener('aegis:category-updated', onExternalUpdate);
+  }, [scanId, load]);
 
   const handleCorrection = async (category: string) => {
+    const trimmed = category.trim();
+    if (!trimmed) return;
     setDropdownOpen(false);
-    if (!result || category === (result.user_category ?? result.category)) return;
+    if (!result || trimmed === (result.user_category ?? result.category)) return;
     setIsSaving(true);
     try {
-      const updated = await correctApiCategory(scanId, category);
+      const [updated, refreshedCats] = await Promise.all([
+        correctApiCategory(scanId, trimmed),
+        listApiCategories(),
+      ]);
       setResult(updated);
-      toast.success('API category updated.');
-    } catch {
-      toast.error('Failed to save category correction.');
+      setAllCategories(refreshedCats);
+      setCustomCategoryInput('');
+      onCategoryUpdated?.(updated);
+      window.dispatchEvent(
+        new CustomEvent('aegis:category-updated', {
+          detail: { scanId, category: updated.user_category ?? updated.category, source: 'category-panel' },
+        })
+      );
+      toast.success(`API category set to ${trimmed}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save category correction.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleDetectWithAi = async () => {
+    if (isDetectingAi || isSaving) return;
+    setIsDetectingAi(true);
+    try {
+      const updated = await detectApiCategoryWithAi(scanId);
+      const refreshedCats = await listApiCategories();
+      setResult(updated);
+      setAllCategories(refreshedCats);
+      onCategoryUpdated?.(updated);
+      window.dispatchEvent(
+        new CustomEvent('aegis:category-updated', {
+          detail: { scanId, category: updated.category, source: 'category-panel' },
+        })
+      );
+      toast.success(`AI detected: ${updated.category}`);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Azure/OpenAI model is not configured yet in backend/.env.'
+      );
+    } finally {
+      setIsDetectingAi(false);
     }
   };
 
@@ -137,29 +220,54 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
 
   const displayCategory = result.user_category ?? result.category;
   const isUnknown = displayCategory === 'Unknown / Unclassified';
-  const meta = CATEGORY_META[displayCategory] ?? CATEGORY_META['Unknown / Unclassified'];
+  const meta = CATEGORY_META[displayCategory] ?? { icon: Sparkles, badgeVariant: 'cyan' as const };
+  const CategoryIcon = meta.icon;
   const isUserOverridden = Boolean(result.user_category);
   const needsConfirmation = result.requires_user_confirmation && !isUserOverridden;
+  const isAiDetected = !isUserOverridden && result.detection_method.startsWith('ai_');
 
   return (
-    <section className="aegis-panel" aria-label="API Category">
+    <section className="aegis-panel overflow-visible" aria-label="API Category">
       {/* Panel header */}
-      <div className="aegis-panel-head">
+      <div className="aegis-panel-head flex-wrap gap-2">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center border border-line-strong bg-canvas">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-paper">
             <Tag className="h-4 w-4 text-forest" aria-hidden="true" />
           </span>
           <div>
-            <p className="aegis-eyebrow">Classification / category</p>
-            <p className="mt-1 font-display text-[15px] font-semibold text-ink">API Category</p>
+            <p className="aegis-eyebrow">Classification</p>
+            <p className="mt-0.5 font-display text-[15px] font-semibold text-ink">API Category</p>
           </div>
         </div>
-        {isUserOverridden && (
-          <Badge variant="emerald" size="xs">
-            <Check className="h-3 w-3" aria-hidden="true" />
-            User-confirmed
-          </Badge>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isAiDetected && (
+            <Badge variant="cyan" size="xs">
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
+              {result.detection_method === 'ai_dynamic' ? 'AI dynamic' : 'AI classified'}
+            </Badge>
+          )}
+          {isUserOverridden && (
+            <Badge variant="emerald" size="xs">
+              <Check className="h-3 w-3" aria-hidden="true" />
+              User-confirmed
+            </Badge>
+          )}
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={isDetectingAi || isSaving}
+            onClick={() => void handleDetectWithAi()}
+            leftIcon={
+              isDetectingAi ? (
+                <Spinner size="sm" label="" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-forest" aria-hidden="true" />
+              )
+            }
+          >
+            {isDetectingAi ? 'Detecting…' : 'Detect with AI'}
+          </Button>
+        </div>
       </div>
 
       {/* Body */}
@@ -168,7 +276,7 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
         {/* Low confidence warning */}
         {needsConfirmation && (
           <div
-            className="flex items-start gap-2.5 border border-medium/30 bg-medium/5 px-3.5 py-3"
+            className="flex items-start gap-2.5 rounded-[10px] border border-medium/30 bg-medium/5 px-3.5 py-3"
             role="alert"
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-medium" aria-hidden="true" />
@@ -181,8 +289,8 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
 
         {/* Detected category row */}
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-2xl" role="img" aria-label={displayCategory}>
-            {meta.emoji}
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-line bg-canvas text-forest">
+            <CategoryIcon className="h-5 w-5" aria-hidden={true} />
           </span>
           <div>
             <p
@@ -214,12 +322,12 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
 
         {/* Reason */}
         {result.reason && !isUserOverridden && (
-          <div className="border-l-2 border-l-info/50 bg-info/5 px-3.5 py-2.5">
+          <div className="rounded-r-[10px] border-l-2 border-l-info/50 bg-info/5 px-3.5 py-2.5">
             <span className="flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.12em] text-info">
               <Info className="h-3 w-3" aria-hidden="true" />
               Detection basis
             </span>
-            <p className="mt-1 text-[11.5px] leading-relaxed text-muted">{result.reason}</p>
+            <p className="mt-1 text-[12px] leading-relaxed text-muted">{result.reason.replace(/[«»]/g, '"')}</p>
           </div>
         )}
 
@@ -228,7 +336,15 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
           <p className="mb-1.5 font-mono text-[9px] uppercase tracking-[0.12em] text-muted">
             {isUserOverridden ? 'Change category' : 'Correct category'}
           </p>
-          <div className="relative inline-block w-full max-w-xs">
+          <div
+            className="relative inline-block w-full max-w-sm"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && dropdownOpen) {
+                event.stopPropagation();
+                setDropdownOpen(false);
+              }
+            }}
+          >
             <button
               type="button"
               disabled={isSaving}
@@ -236,7 +352,7 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
               aria-haspopup="listbox"
               aria-expanded={dropdownOpen}
               aria-label="Select API category"
-              className="flex w-full items-center justify-between gap-2 border border-line bg-paper px-3 py-2 font-mono text-[11.5px] text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)] disabled:opacity-50"
+              className="flex w-full items-center justify-between gap-2 rounded-[10px] border border-line bg-paper px-3 py-2 font-mono text-[11.5px] text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)] disabled:opacity-50"
             >
               <span className="flex items-center gap-2">
                 {isSaving ? (
@@ -258,29 +374,57 @@ export default function ApiCategoryPanel({ scanId, scanStatus }: ApiCategoryPane
             </button>
 
             {dropdownOpen && (
-              <ul
-                role="listbox"
-                aria-label="API categories"
-                className="absolute z-50 mt-1 w-full border border-line bg-paper shadow-lg"
-              >
-                {allCategories.map((cat) => {
-                  const catMeta = CATEGORY_META[cat] ?? CATEGORY_META['Unknown / Unclassified'];
-                  const isActive = cat === displayCategory;
-                  return (
-                    <li key={cat} role="option" aria-selected={isActive}>
-                      <button
-                        type="button"
-                        onClick={() => handleCorrection(cat)}
-                        className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left font-mono text-[11.5px] transition-colors hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] ${isActive ? 'bg-elevated text-ink' : 'text-muted hover:text-ink'}`}
-                      >
-                        <span aria-hidden="true">{catMeta.emoji}</span>
-                        <span className="flex-1">{cat}</span>
-                        {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-forest" aria-hidden="true" />}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+              <div className="absolute z-50 mt-1 w-full min-w-[260px] overflow-hidden rounded-[10px] border border-line bg-paper shadow-lg">
+                <ul
+                  role="listbox"
+                  aria-label="API categories"
+                  className="max-h-60 overflow-y-auto py-1"
+                >
+                  {allCategories.map((cat) => {
+                    const catMeta = CATEGORY_META[cat] ?? { icon: Sparkles, badgeVariant: 'cyan' as const };
+                    const OptionIcon = catMeta.icon;
+                    const isActive = cat === displayCategory;
+                    return (
+                      <li key={cat} role="option" aria-selected={isActive}>
+                        <button
+                          type="button"
+                          onClick={() => void handleCorrection(cat)}
+                          className={`flex w-full items-center gap-2.5 px-3 py-2 text-left font-mono text-[11.5px] transition-colors hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] ${isActive ? 'bg-elevated text-ink' : 'text-muted hover:text-ink'}`}
+                        >
+                          <OptionIcon className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden={true} />
+                          <span className="flex-1 truncate">{cat}</span>
+                          {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-forest" aria-hidden="true" />}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <form
+                  className="flex items-center gap-1.5 border-t border-line bg-canvas p-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleCorrection(customCategoryInput);
+                  }}
+                >
+                  <input
+                    type="text"
+                    maxLength={64}
+                    placeholder="New category (e.g. Blockchain API)"
+                    aria-label="Add custom API category"
+                    value={customCategoryInput}
+                    onChange={(event) => setCustomCategoryInput(event.target.value)}
+                    className="h-8 min-w-0 flex-1 rounded-[7px] border border-line bg-paper px-2.5 text-[11.5px] text-ink placeholder:text-muted focus:border-[var(--aegis-focus)] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSaving || customCategoryInput.trim().length < 2}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[7px] bg-forest px-2.5 font-mono text-[10.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                  >
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                    Add
+                  </button>
+                </form>
+              </div>
             )}
           </div>
         </div>

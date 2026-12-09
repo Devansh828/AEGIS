@@ -19,10 +19,15 @@ Returned structure matches ApiCategoryResult schema (see app/schemas.py).
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 
 # ── Category constants ──────────────────────────────────────────────────────────
@@ -52,6 +57,12 @@ ALL_CATEGORIES: List[str] = [
     ApiCategory.GENERAL_REST,
     ApiCategory.UNKNOWN,
 ]
+
+DEFAULT_CATEGORIES: List[str] = list(ALL_CATEGORIES)
+_DYNAMIC_CATEGORIES: List[str] = []
+_CATEGORY_ALL_CACHE_KEY = "categories:all"
+_CATEGORY_DYNAMIC_CACHE_KEY = "categories:dynamic"
+_CATEGORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &/+().-]{1,62}[A-Za-z0-9)]$")
 
 # Confidence threshold below which we return UNKNOWN
 _CONFIDENT_THRESHOLD = 0.40     # score [0, 1] required to commit to a category
@@ -558,13 +569,466 @@ def classify_api_from_result_json(
     )
 
 
+def _normalize_category_text(category: str) -> str:
+    """Collapse internal whitespace and trim edges without breaking casing."""
+    return re.sub(r"\s+", " ", (category or "").strip())
+
+
+def _find_canonical_category(cleaned: str) -> Optional[str]:
+    lowered = cleaned.lower()
+    for existing in (*DEFAULT_CATEGORIES, *_DYNAMIC_CATEGORIES):
+        if existing.lower() == lowered:
+            return existing
+    return None
+
+
+def _ensure_valid_category_format(category: str) -> str:
+    cleaned = _normalize_category_text(category)
+    canonical = _find_canonical_category(cleaned)
+    if canonical is not None:
+        return canonical
+
+    if len(cleaned) < 2 or len(cleaned) > 64:
+        raise ValueError(
+            f"Invalid category '{category}'. Category length must be between 2 and 64 characters."
+        )
+    if not _CATEGORY_PATTERN.match(cleaned) or ".." in cleaned:
+        raise ValueError(
+            f"Invalid category '{category}'. Use alphanumeric domain words such as 'Blockchain API' or 'E-Commerce API'."
+        )
+    if cleaned.lower() in {"unknown", "unclassified", "none", "null", "n/a"}:
+        return ApiCategory.UNKNOWN
+    return cleaned
+
+
+def register_category(category: str) -> str:
+    """
+    Validate and dynamically register a category in the runtime registry so it
+    becomes available across categorization, recommendations, and API inventory.
+    """
+    cleaned = _ensure_valid_category_format(category)
+    canonical = _find_canonical_category(cleaned)
+    if canonical is not None:
+        return canonical
+    if cleaned != ApiCategory.UNKNOWN:
+        _DYNAMIC_CATEGORIES.append(cleaned)
+    return cleaned
+
+
+async def register_category_async(category: str) -> str:
+    """Register a category and persist the dynamic category list in cache."""
+    cleaned = register_category(category)
+    try:
+        from app.services.cache_service import cache
+
+        existing_cached = await cache.get_json(_CATEGORY_DYNAMIC_CACHE_KEY)
+        merged: List[str] = []
+        seen_lower: set[str] = {c.lower() for c in DEFAULT_CATEGORIES}
+        for item in [*(existing_cached or []), *_DYNAMIC_CATEGORIES]:
+            norm = _normalize_category_text(str(item))
+            if norm and norm.lower() not in seen_lower:
+                seen_lower.add(norm.lower())
+                merged.append(norm)
+        _DYNAMIC_CATEGORIES[:] = merged
+        await cache.set_json(_CATEGORY_DYNAMIC_CACHE_KEY, merged, ttl_seconds=86400 * 7)
+        await cache.delete(_CATEGORY_ALL_CACHE_KEY)
+    except Exception as exc:
+        logger.debug("Category cache update skipped: %s", exc)
+    return cleaned
+
+
+def get_registered_categories_snapshot() -> List[str]:
+    """Return built-in + currently registered custom categories synchronously."""
+    built_in_without_unknown = [c for c in DEFAULT_CATEGORIES if c != ApiCategory.UNKNOWN]
+    seen_lower = {c.lower() for c in built_in_without_unknown} | {ApiCategory.UNKNOWN.lower()}
+    custom: List[str] = []
+    for cat in _DYNAMIC_CATEGORIES:
+        if cat.lower() not in seen_lower:
+            seen_lower.add(cat.lower())
+            custom.append(cat)
+    custom.sort(key=str.lower)
+    return [*built_in_without_unknown, *custom, ApiCategory.UNKNOWN]
+
+
+async def get_category_catalog(db: Any = None) -> Dict[str, Any]:
+    """
+    Return the unified category catalog hydrated from Redis cache + Neon DB
+    (distinct WorkspaceApi categories and completed Scan categories).
+    """
+    from app.services.cache_service import cache
+
+    cached = await cache.get_json(_CATEGORY_ALL_CACHE_KEY)
+    if isinstance(cached, dict) and isinstance(cached.get("categories"), list):
+        for cat in cached.get("custom", []):
+            try:
+                register_category(str(cat))
+            except ValueError:
+                pass
+        return cached
+
+    # Hydrate dynamic categories from persistent Redis list if present.
+    try:
+        cached_dynamic = await cache.get_json(_CATEGORY_DYNAMIC_CACHE_KEY)
+        if isinstance(cached_dynamic, list):
+            for item in cached_dynamic:
+                try:
+                    register_category(str(item))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+
+    # Hydrate from database WorkspaceApi.category and recent Scan categories.
+    if db is not None:
+        try:
+            from sqlalchemy import select
+            from app.models import Scan, WorkspaceApi
+
+            ws_rows = (
+                await db.execute(
+                    select(WorkspaceApi.category).where(WorkspaceApi.category.isnot(None)).distinct()
+                )
+            ).scalars().all()
+            for raw_cat in ws_rows:
+                if raw_cat and str(raw_cat).strip():
+                    try:
+                        register_category(str(raw_cat))
+                    except ValueError:
+                        pass
+
+            scan_rows = (
+                await db.execute(
+                    select(Scan.result_json)
+                    .where(Scan.status == "completed", Scan.result_json.isnot(None))
+                    .order_by(Scan.created_at.desc())
+                    .limit(150)
+                )
+            ).scalars().all()
+            for raw_json in scan_rows:
+                try:
+                    payload = json.loads(raw_json)
+                    cat_block = payload.get("api_category") if isinstance(payload, dict) else None
+                    if isinstance(cat_block, dict):
+                        for key in ("user_category", "category"):
+                            candidate = cat_block.get(key)
+                            if candidate and candidate != ApiCategory.UNKNOWN:
+                                register_category(str(candidate))
+                except Exception:
+                    continue
+        except Exception as exc:
+            logger.debug("DB category hydration skipped: %s", exc)
+
+    categories = get_registered_categories_snapshot()
+    built_in_set = {c.lower() for c in DEFAULT_CATEGORIES}
+    custom = [c for c in categories if c.lower() not in built_in_set]
+    result = {
+        "categories": categories,
+        "built_in": list(DEFAULT_CATEGORIES),
+        "custom": custom,
+    }
+    try:
+        await cache.set_json(_CATEGORY_ALL_CACHE_KEY, result, ttl_seconds=120)
+        if custom:
+            await cache.set_json(_CATEGORY_DYNAMIC_CACHE_KEY, custom, ttl_seconds=86400 * 7)
+    except Exception:
+        pass
+    return result
+
+
+async def get_all_categories(db: Any = None) -> List[str]:
+    """Convenience helper returning the ordered list of all available categories."""
+    catalog = await get_category_catalog(db)
+    return list(catalog["categories"])
+
+
 def validate_manual_category(category: str) -> str:
     """
-    Validate a user-submitted category string.
-    Returns the category if valid, raises ValueError otherwise.
+    Validate and register a user-submitted or custom API category string.
+    Returns the normalized category name if valid, raises ValueError otherwise.
     """
-    if category in ALL_CATEGORIES:
-        return category
-    raise ValueError(
-        f"Invalid category '{category}'. Must be one of: {', '.join(ALL_CATEGORIES)}"
+    return register_category(category)
+
+
+def _extract_ai_evidence(
+    url: str,
+    result_json_dict: Optional[Dict[str, Any]],
+    user_notes: Optional[str],
+) -> Dict[str, Any]:
+    parsed = urlparse(url)
+    query_keys = [part.split("=", 1)[0] for part in (parsed.query or "").split("&") if part]
+    evidence: Dict[str, Any] = {
+        "hostname": parsed.hostname or "",
+        "path": parsed.path or "/",
+        "query_param_names": query_keys[:12],
+    }
+    if user_notes:
+        evidence["user_notes"] = user_notes.strip()[:300]
+
+    if not isinstance(result_json_dict, dict):
+        return evidence
+
+    op_ctx = result_json_dict.get("operation_context") or {}
+    if isinstance(op_ctx, dict) and op_ctx:
+        evidence["operation"] = {
+            "spec_title": str(op_ctx.get("spec_title") or "")[:140],
+            "description": str(op_ctx.get("description") or "")[:240],
+            "method": op_ctx.get("method"),
+            "path": op_ctx.get("path"),
+            "summary": str(op_ctx.get("summary") or "")[:160],
+        }
+
+    scan_summary = result_json_dict.get("scan_summary") or result_json_dict.get("summary") or {}
+    if isinstance(scan_summary, dict) and scan_summary:
+        evidence["status_code"] = scan_summary.get("status_code")
+        evidence["content_type"] = scan_summary.get("content_type")
+
+    response_block = result_json_dict.get("response") or {}
+    if isinstance(response_block, dict) and response_block:
+        if "status_code" not in evidence and response_block.get("status_code") is not None:
+            evidence["status_code"] = response_block.get("status_code")
+        if "content_type" not in evidence and response_block.get("content_type"):
+            evidence["content_type"] = response_block.get("content_type")
+
+    findings = result_json_dict.get("findings") or []
+    if isinstance(findings, list) and findings:
+        evidence["sample_findings"] = [
+            str(f.get("title") or "")[:90]
+            for f in findings[:5]
+            if isinstance(f, dict) and f.get("title")
+        ]
+
+    # Include non-secret top-level response keys/body if captured safely
+    probe = (
+        (response_block.get("body") if isinstance(response_block, dict) else None)
+        or result_json_dict.get("response_sample")
+        or result_json_dict.get("body_preview")
     )
+    if isinstance(probe, str) and probe.strip():
+        scrubbed = re.sub(
+            r"(?i)(token|secret|password|api[_-]?key|bearer)\s*[:=]\s*[^\s,\"'}]+",
+            r"\1=[REDACTED]",
+            probe[:450],
+        )
+        evidence["response_excerpt"] = scrubbed
+
+    return evidence
+
+
+async def sync_workspace_api_category(
+    db: Any,
+    workspace_id: Optional[str],
+    target_url: str,
+    category: Optional[str],
+    *,
+    overwrite: bool = False,
+    invalidate_cache: bool = True,
+) -> int:
+    """
+    Synchronize a detected or manually selected category onto matching active
+    WorkspaceApi entries in `workspace_id`, ensuring new AI-detected categories
+    appear in the Team API Catalog section automatically.
+    """
+    if not db or not workspace_id or not category or category == ApiCategory.UNKNOWN:
+        return 0
+
+    try:
+        canonical_cat = await register_category_async(category)
+    except ValueError:
+        return 0
+
+    from sqlalchemy import select
+    from app.models import WorkspaceApi
+
+    parsed_target = urlparse(target_url)
+    target_host = (parsed_target.hostname or "").lower()
+    target_prefix = target_url.rstrip("/").lower()
+
+    rows = (
+        await db.execute(
+            select(WorkspaceApi).where(
+                WorkspaceApi.workspace_id == workspace_id,
+                WorkspaceApi.status == "active",
+            )
+        )
+    ).scalars().all()
+
+    updated = 0
+    for api_row in rows:
+        api_base = (api_row.base_url or "").strip()
+        api_host = (urlparse(api_base).hostname or "").lower()
+        api_prefix = api_base.rstrip("/").lower()
+        matches = bool(target_host and api_host == target_host) or (
+            bool(api_prefix) and target_prefix.startswith(api_prefix)
+        )
+        if not matches:
+            continue
+
+        current_cat = (api_row.category or "").strip()
+        if overwrite or not current_cat or current_cat in {ApiCategory.UNKNOWN, ApiCategory.GENERAL_REST}:
+            if current_cat != canonical_cat:
+                api_row.category = canonical_cat
+                updated += 1
+
+    if updated > 0 and invalidate_cache:
+        try:
+            from app.services.cache_service import cache
+
+            await cache.delete(f"ws:apis:{workspace_id}", _CATEGORY_ALL_CACHE_KEY)
+            await cache.delete_prefix(f"ws:analytics:{workspace_id}:")
+        except Exception as exc:
+            logger.debug("Workspace API cache invalidation skipped: %s", exc)
+
+    return updated
+
+
+def _normalize_ai_category_label(raw: str) -> str:
+    cleaned = _normalize_category_text(raw)
+    canonical = _find_canonical_category(cleaned)
+    if canonical is not None:
+        return canonical
+    if not cleaned or cleaned.lower() in {"unknown", "unclassified", "none", "other", "misc"}:
+        return ApiCategory.UNKNOWN
+    if not re.search(r"\bapis?$", cleaned, re.IGNORECASE):
+        cleaned = f"{cleaned} API"
+    return _ensure_valid_category_format(cleaned)
+
+
+async def classify_api_with_ai(
+    url: str,
+    *,
+    result_json_dict: Optional[Dict[str, Any]] = None,
+    user_notes: Optional[str] = None,
+    available_categories: Optional[List[str]] = None,
+    force_ai: bool = False,
+    raise_on_ai_error: bool = False,
+) -> ClassificationResult:
+    """
+    Classify an API using deterministic heuristics first, then invoke the
+    configured Azure / OpenAI model when heuristics return Unknown / low
+    confidence / General REST, or when `force_ai=True`.
+
+    Any newly detected domain category is validated and dynamically registered
+    into the category catalog so it is reusable in both Category and API sections.
+    """
+    heuristic = classify_api_from_result_json(
+        url,
+        result_json_dict=result_json_dict,
+        user_notes=user_notes,
+    )
+
+    should_invoke_ai = (
+        force_ai
+        or heuristic.category in {ApiCategory.UNKNOWN, ApiCategory.GENERAL_REST}
+        or heuristic.confidence < 0.75
+    )
+
+    from app.services.ai_provider import AIProviderError, ai_is_configured, chat_completion_json
+    from app.services.cache_service import cache
+
+    if not should_invoke_ai or not ai_is_configured():
+        return heuristic
+
+    known = [
+        c
+        for c in (available_categories or get_registered_categories_snapshot())
+        if c not in {ApiCategory.UNKNOWN, ApiCategory.GENERAL_REST}
+    ]
+    evidence = _extract_ai_evidence(url, result_json_dict, user_notes)
+    cache_seed = json.dumps({"evidence": evidence, "known": known}, sort_keys=True)
+    cache_key = f"ai:cat:{hashlib.sha256(cache_seed.encode()).hexdigest()[:24]}"
+
+    if not force_ai:
+        cached = await cache.get_json(cache_key)
+        if isinstance(cached, dict) and cached.get("category"):
+            reg_cat = await register_category_async(str(cached["category"]))
+            return ClassificationResult(
+                category=reg_cat,
+                confidence=float(cached.get("confidence", 0.8)),
+                reason=str(cached.get("reason") or "Classified using Azure/OpenAI model cache."),
+                detection_method=str(cached.get("detection_method") or "ai_model"),
+                requires_user_confirmation=bool(cached.get("requires_user_confirmation", False)),
+                matched_signals=list(cached.get("matched_signals") or []),
+            )
+
+    system_prompt = (
+        "You are an API domain classifier for the AEGIS API security platform. "
+        "Given safe URL/OpenAPI metadata for an API endpoint, assign the single most accurate domain category. "
+        "Prefer a matching category from the existing categories list when one genuinely fits. "
+        "CRITICAL: If none of the existing specific categories fit (for example e-commerce, music streaming, "
+        "blockchain/crypto, healthcare, fintech/banking, social media, travel, logistics, analytics, IoT, etc.), "
+        "invent a concise, standard domain category ending with 'API' (e.g. 'E-Commerce API', 'Music Streaming API', "
+        "'Blockchain & Crypto API', 'Healthcare & FHIR API'). Avoid generic 'General REST API' unless completely opaque. "
+        "Return strict JSON only with keys: "
+        '{"category": string, "is_new_category": boolean, "confidence": number (0.5-0.98), '
+        '"reason": string, "matched_signals": string[]}.'
+    )
+    user_prompt = (
+        f"Existing categories:\n{json.dumps(known)}\n\n"
+        f"API metadata & redacted scan evidence:\n{json.dumps(evidence, indent=2)}\n\n"
+        f"Heuristic baseline: {heuristic.category} (confidence {heuristic.confidence:.2f})"
+    )
+
+    try:
+        ai_payload = await chat_completion_json(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=0.1,
+            max_tokens=450,
+            timeout=45.0,
+        )
+        raw_cat = str(ai_payload.get("category") or "").strip()
+        resolved_cat = _normalize_ai_category_label(raw_cat)
+        if resolved_cat == ApiCategory.UNKNOWN:
+            return heuristic
+
+        existed_before = _find_canonical_category(resolved_cat) is not None
+        registered_cat = await register_category_async(resolved_cat)
+        raw_conf = ai_payload.get("confidence", 0.84)
+        try:
+            confidence = max(0.50, min(0.98, float(raw_conf)))
+        except (TypeError, ValueError):
+            confidence = 0.84
+
+        signals_raw = ai_payload.get("matched_signals") or ai_payload.get("signals") or []
+        matched_signals = [f"ai:{str(s).strip()[:60]}" for s in signals_raw[:6] if str(s).strip()]
+        if not matched_signals:
+            matched_signals = [f"ai:{evidence.get('hostname') or 'endpoint'}"]
+
+        reason = str(ai_payload.get("reason") or "").strip()
+        if not reason:
+            prefix = "Detected new category" if not existed_before else "Classified"
+            reason = (
+                f"{prefix} «{registered_cat}» using AI model analysis ({int(confidence * 100)}% confidence)."
+            )
+
+        classification = ClassificationResult(
+            category=registered_cat,
+            confidence=round(confidence, 2),
+            reason=reason,
+            detection_method="ai_dynamic" if not existed_before else "ai_model",
+            requires_user_confirmation=confidence < _USER_CONFIRM_THRESHOLD,
+            matched_signals=matched_signals,
+        )
+        await cache.set_json(
+            cache_key,
+            {
+                "category": classification.category,
+                "confidence": classification.confidence,
+                "reason": classification.reason,
+                "detection_method": classification.detection_method,
+                "requires_user_confirmation": classification.requires_user_confirmation,
+                "matched_signals": classification.matched_signals,
+            },
+            ttl_seconds=3600,
+        )
+        return classification
+    except AIProviderError as exc:
+        logger.warning("AI category classification failed for %s: %s", url, exc)
+        if raise_on_ai_error:
+            raise
+        return heuristic
+    except Exception as exc:
+        logger.warning("Unexpected AI classification fallback for %s: %s", url, exc)
+        if raise_on_ai_error:
+            raise
+        return heuristic

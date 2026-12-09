@@ -202,7 +202,7 @@ export default function TestResultCard({ testKey, result }: Props) {
 
             <span className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-[11px] font-medium text-muted transition-colors group-hover:border-forest group-hover:text-ink">
               <span>Inspect</span>
-              <ExternalLink className="h-3 w-3" />
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </span>
           </div>
         </div>
@@ -333,7 +333,7 @@ export default function TestResultCard({ testKey, result }: Props) {
                         <button
                           type="button"
                           onClick={() => handleCopyEvidence(String(detail), `finding-${i}`)}
-                          className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-elevated text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
+                          className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-elevated text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)]"
                           title="Copy detail"
                           aria-label="Copy finding detail"
                         >

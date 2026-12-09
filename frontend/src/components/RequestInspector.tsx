@@ -165,7 +165,7 @@ export default function RequestInspector({ scan }: Props) {
   ];
 
   return (
-    <section className="aegis-panel flex flex-col" aria-label="Request and response inspector">
+    <section className="aegis-panel flex min-w-0 flex-col" aria-label="Request and response inspector">
       <div className="aegis-panel-head">
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center border border-line bg-canvas text-forest">
@@ -212,16 +212,37 @@ export default function RequestInspector({ scan }: Props) {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-2">
-        <div role="tablist" aria-label="Inspector views" className="flex flex-wrap items-center">
+        <div
+          role="tablist"
+          aria-label="Inspector views"
+          onKeyDown={(event) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const currentIndex = tabs.findIndex((t) => t.key === activeTab);
+            const nextIndex =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? tabs.length - 1
+                  : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+            const nextTab = tabs[nextIndex];
+            setActiveTab(nextTab.key);
+            document.getElementById(`inspector-tab-${nextTab.key}`)?.focus();
+          }}
+          className="flex flex-wrap items-center"
+        >
           {tabs.map((tab) => {
             const selected = activeTab === tab.key;
             const TabIcon = tab.icon;
             return (
               <button
                 key={tab.key}
+                id={`inspector-tab-${tab.key}`}
                 type="button"
                 role="tab"
                 aria-selected={selected}
+                aria-controls={`inspector-panel-${tab.key}`}
+                tabIndex={selected ? 0 : -1}
                 onClick={() => setActiveTab(tab.key)}
                 className={`relative flex min-h-11 items-center gap-1.5 border-b-2 px-2.5 font-mono text-[10.5px] uppercase tracking-[0.08em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] sm:px-3 ${
                   selected
@@ -278,7 +299,13 @@ export default function RequestInspector({ scan }: Props) {
         </div>
       </div>
 
-      <div className="min-h-[220px] flex-1 p-4 font-mono text-[11.5px] sm:p-5">
+      <div
+        id={`inspector-panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`inspector-tab-${activeTab}`}
+        tabIndex={0}
+        className="min-h-[220px] flex-1 p-4 font-mono text-[11.5px] outline-none sm:p-5"
+      >
         {activeTab === 'overview' ? (
           <dl className="grid gap-x-8 gap-y-0 md:grid-cols-2">
             {overviewRows.map((row) => (

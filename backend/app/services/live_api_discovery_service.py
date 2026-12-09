@@ -19,6 +19,7 @@ import httpcore
 import httpx
 
 from app.security.url_validation import URLValidationError, resolve_and_validate
+from app.services.cache_service import cache
 
 logger = logging.getLogger(__name__)
 DIRECTORY_URL = "https://api.apis.guru/v2/list.json"
@@ -112,6 +113,12 @@ async def _get_directory(force: bool = False) -> tuple[dict[str, Any], bool, str
         now = time.time()
         if not force and _directory and now - _directory.fetched_at < DIRECTORY_TTL:
             return _directory.entries, True, datetime.fromtimestamp(_directory.fetched_at, timezone.utc).isoformat()
+        if not force and cache.backend_mode == "redis":
+            redis_snap = await cache.get_json("discovery:apisguru:directory")
+            if isinstance(redis_snap, dict) and redis_snap.get("entries"):
+                _directory = DirectorySnapshot(float(redis_snap.get("fetched_at", now)), redis_snap["entries"])
+                _provider_domains = set(redis_snap.get("provider_domains") or [])
+                return _directory.entries, True, datetime.fromtimestamp(_directory.fetched_at, timezone.utc).isoformat()
         try:
             payload = await _safe_fetch_json(DIRECTORY_URL)
             if not isinstance(payload, dict) or not payload:
@@ -124,6 +131,12 @@ async def _get_directory(force: bool = False) -> tuple[dict[str, Any], bool, str
             except Exception as exc:
                 logger.warning("APIs.guru provider index unavailable: %s", type(exc).__name__)
             _directory = DirectorySnapshot(now, payload)
+            if cache.backend_mode == "redis":
+                await cache.set_json(
+                    "discovery:apisguru:directory",
+                    {"fetched_at": now, "entries": payload, "provider_domains": list(_provider_domains)},
+                    ttl_seconds=DIRECTORY_TTL,
+                )
             return payload, False, datetime.fromtimestamp(now, timezone.utc).isoformat()
         except Exception as exc:
             logger.warning("APIs.guru discovery unavailable: %s", type(exc).__name__)
@@ -170,6 +183,13 @@ async def discover_live(category: str, target_hostname: str, limit: int = 10, fo
     cached = _category_cache.get(category)
     if not force and cached and now - cached[0] < CATEGORY_TTL:
         return {"alternatives": _exclude_target(cached[1], target_hostname)[:limit], "is_cached": True, "retrieved_at": datetime.fromtimestamp(cached[0], timezone.utc).isoformat(), "warning": None}
+    if not force and cache.backend_mode == "redis" and cached is None:
+        redis_cat = await cache.get_json(f"discovery:apisguru:cat:{category}")
+        if isinstance(redis_cat, dict) and isinstance(redis_cat.get("items"), list):
+            fetched_at = float(redis_cat.get("fetched_at", now))
+            if now - fetched_at < CATEGORY_TTL:
+                _category_cache[category] = (fetched_at, redis_cat["items"])
+                return {"alternatives": _exclude_target(redis_cat["items"], target_hostname)[:limit], "is_cached": True, "retrieved_at": datetime.fromtimestamp(fetched_at, timezone.utc).isoformat(), "warning": None}
     directory, directory_cached, retrieved_at = await _get_directory(force=force)
     output: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -224,6 +244,8 @@ async def discover_live(category: str, target_hostname: str, limit: int = 10, fo
         if len(output) >= min(limit * 4, 80):
             break
     _category_cache[category] = (now, output)
+    if cache.backend_mode == "redis":
+        await cache.set_json(f"discovery:apisguru:cat:{category}", {"fetched_at": now, "items": output}, ttl_seconds=CATEGORY_TTL)
     filtered = _exclude_target(output, target_hostname)
     return {"alternatives": filtered[:limit], "is_cached": directory_cached, "retrieved_at": retrieved_at, "warning": None if filtered else "No live alternatives matched this category."}
 
@@ -245,3 +267,6 @@ def clear_caches() -> None:
     _directory = None
     _provider_domains.clear()
     _category_cache.clear()
+    disc_prefix = cache._prefixed("discovery:apisguru:")
+    for key in [k for k in cache._memory if k.startswith(disc_prefix)]:
+        cache._memory.pop(key, None)

@@ -26,7 +26,7 @@ export function Tooltip({ content, children, side = 'top' }: TooltipProps) {
       <span
         id={tooltipId}
         role="tooltip"
-        className={`pointer-events-none absolute z-50 w-max max-w-[min(18rem,80vw)] rounded-[8px] border border-line-strong bg-ink px-2.5 py-2 font-mono text-[11px] leading-relaxed text-canvas opacity-0 shadow-[var(--shadow-overlay)] transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 ${sideClasses}`}
+        className={`invisible pointer-events-none absolute z-50 w-max max-w-[min(18rem,80vw)] rounded-[8px] border border-line-strong bg-ink px-2.5 py-2 font-mono text-[11px] leading-relaxed text-canvas opacity-0 shadow-[var(--shadow-overlay)] transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 ${sideClasses}`}
       >
         {content}
       </span>

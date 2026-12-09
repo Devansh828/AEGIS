@@ -10,25 +10,25 @@ import {
   Mail,
   Building2,
   ExternalLink,
-  MessageSquare,
-  CheckSquare,
   Check,
   X,
   Layers,
-  CalendarClock,
   AlertTriangle,
+  Clock,
   BarChart3,
+  MessageSquare,
+  ClipboardList,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import type { WorkspaceAssignableRole } from '../types';
 import { Button, Badge, Modal, EmptyState, Spinner } from '../components/ui';
-import WorkspaceChat from '../components/workspace/WorkspaceChat';
-import WorkspaceTasks from '../components/workspace/WorkspaceTasks';
 import WorkspaceInventory from '../components/workspace/WorkspaceInventory';
 import WorkspaceIncidents from '../components/workspace/WorkspaceIncidents';
 import WorkspaceAutomation from '../components/workspace/WorkspaceAutomation';
 import WorkspaceAnalytics from '../components/workspace/WorkspaceAnalytics';
+import WorkspaceChat from '../components/workspace/WorkspaceChat';
+import WorkspaceTasks from '../components/workspace/WorkspaceTasks';
 import toast from 'react-hot-toast';
 
 export default function TeamManagement() {
@@ -53,7 +53,9 @@ export default function TeamManagement() {
     deleteCurrentWorkspace,
   } = useWorkspace();
 
-  const [activeTab, setActiveTab] = useState<'members' | 'inventory' | 'incidents' | 'automation' | 'analytics' | 'chat' | 'tasks'>('members');
+  const [activeTab, setActiveTab] = useState<
+    'members' | 'inventory' | 'incidents' | 'automation' | 'analytics' | 'chat' | 'tasks'
+  >('members');
   const [isInviteOpen, setIsInviteOpen] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
@@ -184,10 +186,10 @@ export default function TeamManagement() {
     },
     { id: 'inventory' as const, label: 'Projects & APIs', icon: Layers, meta: undefined },
     { id: 'incidents' as const, label: 'Incidents', icon: AlertTriangle, meta: undefined },
-    { id: 'automation' as const, label: 'Automation', icon: CalendarClock, meta: undefined },
+    { id: 'automation' as const, label: 'Automation', icon: Clock, meta: undefined },
     { id: 'analytics' as const, label: 'Analytics', icon: BarChart3, meta: undefined },
     { id: 'chat' as const, label: 'Briefing', icon: MessageSquare, meta: undefined },
-    { id: 'tasks' as const, label: 'Tasks', icon: CheckSquare, meta: undefined },
+    { id: 'tasks' as const, label: 'Tasks', icon: ClipboardList, meta: undefined },
   ];
 
   return (
@@ -197,8 +199,7 @@ export default function TeamManagement() {
           <p className="aegis-eyebrow">Organization / workspace</p>
           <h1 className="aegis-page-title">Team &amp; access</h1>
           <p className="aegis-lede mt-3">
-            Organize analysts, share scan evidence, brief the team in real time, and coordinate
-            remediation as assignable work.
+            Organize analysts, share scan evidence, manage API inventory, and monitor security posture across your team.
           </p>
         </div>
 
@@ -307,39 +308,40 @@ export default function TeamManagement() {
         </section>
       ) : null}
 
+      {workspaces.length > 0 ? (
       <section aria-label="Active workspace" className="aegis-panel mt-6">
         <div className="aegis-panel-head">
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 basis-full items-center gap-3 sm:basis-auto sm:flex-1">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center border border-line bg-canvas text-forest">
               <Building2 className="h-4 w-4" aria-hidden="true" />
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <p className="aegis-eyebrow">Workspace / active</p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
-                {workspaces.length > 0 ? (
-                  <label className="sr-only" htmlFor="workspace-select">
-                    Active workspace
-                  </label>
-                ) : null}
-                {workspaces.length > 0 ? (
-                  <select
-                    id="workspace-select"
-                    value={currentWorkspace?.id || ''}
-                    onChange={(e) => {
-                      const match = workspaces.find((w) => w.id === e.target.value);
-                      if (match) setCurrentWorkspace(match);
-                    }}
-                    className="min-h-9 max-w-full cursor-pointer border border-line-strong bg-paper px-2 font-mono text-[12px] font-medium text-ink outline-none transition-colors focus:border-forest"
-                  >
-                    {workspaces.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name} {w.owner_id === user?.id ? '(Owner)' : `(${w.role || 'Member'})`}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <span className="font-mono text-[12px] text-muted">None configured</span>
-                )}
+                <label className="sr-only" htmlFor="workspace-select">
+                  Active workspace
+                </label>
+                <select
+                  id="workspace-select"
+                  name="workspace-select"
+                  value={currentWorkspace?.id || ''}
+                  onChange={(e) => {
+                    if (!e.target.value) {
+                      setCurrentWorkspace(null);
+                      return;
+                    }
+                    const match = workspaces.find((w) => w.id === e.target.value);
+                    if (match) setCurrentWorkspace(match);
+                  }}
+                  className="min-h-9 w-full cursor-pointer border border-line-strong bg-paper px-2 font-mono text-[12px] font-medium text-ink outline-none transition-colors focus:border-forest sm:w-auto sm:min-w-[200px] max-w-full"
+                >
+                  {!currentWorkspace && <option value="">Personal (Private) — choose a workplace…</option>}
+                  {workspaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} {w.owner_id === user?.id ? '(Owner)' : `(${w.role || 'Member'})`}
+                    </option>
+                  ))}
+                </select>
               </div>
               <p className="mt-1 line-clamp-1 text-[11px] text-muted">
                 {currentWorkspace?.description ||
@@ -398,6 +400,7 @@ export default function TeamManagement() {
           ))}
         </dl>
       </section>
+      ) : null}
 
       {workspaces.length === 0 ? (
         <div className="mt-6">
@@ -412,11 +415,38 @@ export default function TeamManagement() {
             }
           />
         </div>
+      ) : !currentWorkspace ? (
+        <div className="mt-6">
+            <EmptyState
+              icon={Building2}
+              title="Personal mode active"
+              description="You are currently working in Personal (Private). Select a workplace above to manage projects, APIs, incidents, automation, analytics, briefing chat, and tasks."
+              action={
+              <Button variant="primary" size="md" onClick={() => setCurrentWorkspace(workspaces[0])}>
+                Open {workspaces[0].name}
+              </Button>
+            }
+          />
+        </div>
       ) : (
         <div className="mt-6">
           <div
             role="tablist"
             aria-label="Workspace sections"
+            onKeyDown={(event) => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const currentIndex = tabs.findIndex((t) => t.id === activeTab);
+              const nextIndex =
+                event.key === 'Home'
+                  ? 0
+                  : event.key === 'End'
+                    ? tabs.length - 1
+                    : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+              const nextTab = tabs[nextIndex];
+              setActiveTab(nextTab.id);
+              document.getElementById(`team-tab-${nextTab.id}`)?.focus();
+            }}
             className="flex flex-wrap items-center gap-1 border-b border-line"
           >
             {tabs.map((tab) => {
@@ -425,9 +455,12 @@ export default function TeamManagement() {
               return (
                 <button
                   key={tab.id}
+                  id={`team-tab-${tab.id}`}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={`team-panel-${tab.id}`}
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => setActiveTab(tab.id)}
                   className={`relative flex min-h-11 items-center gap-2 border-b-2 px-3 font-mono text-[10.5px] uppercase tracking-[0.08em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--aegis-focus)] ${
                     selected
@@ -443,7 +476,13 @@ export default function TeamManagement() {
             })}
           </div>
 
-          <div className="pt-4">
+          <div
+            id={`team-panel-${activeTab}`}
+            role="tabpanel"
+            aria-labelledby={`team-tab-${activeTab}`}
+            tabIndex={0}
+            className="pt-4 outline-none"
+          >
             {activeTab === 'members' ? (
               <div className="space-y-4">
                 <section className="aegis-panel overflow-hidden" aria-label="Active team members">
@@ -700,14 +739,12 @@ export default function TeamManagement() {
               </div>
             ) : null}
 
-            {activeTab === 'chat' ? <WorkspaceChat /> : null}
-
-            {activeTab === 'tasks' ? <WorkspaceTasks /> : null}
-
             {activeTab === 'inventory' ? <WorkspaceInventory /> : null}
             {activeTab === 'incidents' ? <WorkspaceIncidents /> : null}
             {activeTab === 'automation' ? <WorkspaceAutomation /> : null}
             {activeTab === 'analytics' ? <WorkspaceAnalytics /> : null}
+            {activeTab === 'chat' ? <WorkspaceChat /> : null}
+            {activeTab === 'tasks' ? <WorkspaceTasks /> : null}
           </div>
         </div>
       )}

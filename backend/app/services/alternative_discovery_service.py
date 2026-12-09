@@ -1149,7 +1149,264 @@ def calculate_relevance(
     return final_score, relevance_reason
 
 
+# ── AI-Powered Alternative API Helpers ──────────────────────────────────────────
+
+def _safe_https_url(raw: Optional[str]) -> Optional[str]:
+    """Return stripped HTTPS URL without credentials if well-formed, else None."""
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if len(cleaned) > 512 or not cleaned.lower().startswith("https://"):
+        return None
+    try:
+        parsed = urlparse(cleaned)
+    except Exception:
+        return None
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    return cleaned
+
+
+def _slugify_id(text: str) -> str:
+    import re
+    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return slug or "provider"
+
+
+async def _verify_ai_endpoint_url(candidate_url: Optional[str]) -> tuple[Optional[str], str]:
+    """Validate prospective AI-suggested API endpoint with SSRF & public DNS guards."""
+    import asyncio
+    safe_url = _safe_https_url(candidate_url)
+    if not safe_url:
+        return None, "endpoint_unverified"
+    try:
+        validated_url, _ = await asyncio.to_thread(resolve_and_validate, safe_url)
+        return validated_url, "verified"
+    except Exception:
+        return None, "endpoint_unverified"
+
+
+async def _ai_recommend_alternatives(
+    *,
+    effective_category: str,
+    target_url: str,
+    target_hostname: str,
+    existing_provider_names: set[str],
+    existing_api_names: set[str],
+    limit: int = 5,
+    force: bool = False,
+    detected_signals: Optional[List[str]] = None,
+    operation_context: Optional[Dict[str, Any]] = None,
+) -> tuple[List[Dict[str, Any]], Optional[str], bool]:
+    """
+    Ask the configured Azure / OpenAI model for real alternative APIs matching
+    `effective_category` and verify every candidate URL for SSRF safety.
+    Never fabricates security scores.
+    """
+    import asyncio
+    import hashlib
+    import json
+
+    from app.services.ai_provider import AIProviderError, ai_is_configured, chat_completion_json
+    from app.services.cache_service import cache
+
+    if not ai_is_configured():
+        return [], None, False
+
+    cache_seed = json.dumps(
+        {
+            "category": effective_category.lower(),
+            "host": target_hostname.lower(),
+            "limit": limit,
+        },
+        sort_keys=True,
+    )
+    cache_key = f"ai:alt:{hashlib.sha256(cache_seed.encode()).hexdigest()[:24]}"
+
+    raw_items: Optional[List[Dict[str, Any]]] = None
+    is_cached = False
+    if not force:
+        cached_payload = await cache.get_json(cache_key)
+        if isinstance(cached_payload, dict) and isinstance(cached_payload.get("alternatives"), list):
+            raw_items = cached_payload["alternatives"]
+            is_cached = True
+
+    if raw_items is None:
+        system_prompt = (
+            "You are an API ecosystem advisor for AEGIS, an API security evaluation platform. "
+            "Given a target API's category and safe metadata, recommend real, well-known, publicly "
+            "documented production alternative or competitor APIs in the exact same functional category. "
+            "Rules:\n"
+            "1. Exclude the scanned target vendor/hostname itself.\n"
+            "2. Use official HTTPS website, documentation, pricing, and base API endpoint URLs only if certain.\n"
+            "3. Never invent security scores or fake URLs; omit api_endpoint_url (null) if unsure.\n"
+            "4. Return strict JSON only: "
+            '{"alternatives": [{"provider_name": string, "api_name": string, "description": string, '
+            '"website_url": string|null, "documentation_url": string|null, "api_endpoint_url": string|null, '
+            '"main_functionality": string, "supported_features": [string], "authentication_methods": [string], '
+            '"pricing_model": string, "pricing_details": string|null, "pricing_url": string|null, '
+            '"openapi_spec_url": string|null, "compatibility_notes": string, "relevance_reason": string}]}.'
+        )
+        context_summary: Dict[str, Any] = {
+            "category": effective_category,
+            "target_hostname": target_hostname,
+            "requested_count": max(limit, 5),
+        }
+        if detected_signals:
+            context_summary["signals"] = detected_signals[:6]
+        if isinstance(operation_context, dict) and operation_context:
+            context_summary["operation"] = {
+                "spec_title": operation_context.get("spec_title"),
+                "description": str(operation_context.get("description") or "")[:200],
+                "path": operation_context.get("path"),
+                "method": operation_context.get("method"),
+            }
+        if existing_provider_names:
+            context_summary["already_listed_providers"] = sorted(existing_provider_names)[:8]
+
+        try:
+            ai_payload = await chat_completion_json(
+                system_prompt=system_prompt,
+                user_prompt=(
+                    f"Suggest up to {max(limit, 5)} real alternative APIs:\n"
+                    f"{json.dumps(context_summary, indent=2)}"
+                ),
+                temperature=0.15,
+                max_tokens=1500,
+                timeout=45.0,
+            )
+            raw_list = ai_payload.get("alternatives")
+            if not isinstance(raw_list, list):
+                return [], "AI recommendation response did not include an alternatives list.", False
+            raw_items = [item for item in raw_list if isinstance(item, dict)]
+        except AIProviderError as exc:
+            logger.warning("AI alternative discovery error: %s", exc)
+            return [], f"AI recommendations unavailable: {exc}", False
+        except Exception as exc:
+            logger.warning("Unexpected AI alternative discovery error: %s", type(exc).__name__)
+            return [], f"AI recommendations unavailable ({type(exc).__name__}).", False
+
+    # Validate & verify endpoint URLs concurrently
+    endpoint_checks = await asyncio.gather(
+        *(_verify_ai_endpoint_url(item.get("api_endpoint_url")) for item in raw_items),
+        return_exceptions=True,
+    )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    validated_items: List[Dict[str, Any]] = []
+    seen_providers = set(existing_provider_names)
+    seen_apis = set(existing_api_names)
+
+    for item, ep_check in zip(raw_items, endpoint_checks):
+        provider_name = str(item.get("provider_name") or "").strip()[:80]
+        api_name = str(item.get("api_name") or "").strip()[:120]
+        if not provider_name or not api_name:
+            continue
+        if provider_name.casefold() in seen_providers or api_name.casefold() in seen_apis:
+            continue
+
+        website_url = _safe_https_url(item.get("website_url"))
+        documentation_url = _safe_https_url(item.get("documentation_url")) or website_url
+        pricing_url = _safe_https_url(item.get("pricing_url"))
+        openapi_spec_url = _safe_https_url(item.get("openapi_spec_url"))
+
+        if isinstance(ep_check, tuple):
+            verified_endpoint_url, endpoint_status = ep_check
+        else:
+            verified_endpoint_url, endpoint_status = None, "endpoint_unverified"
+
+        features = [str(f).strip()[:80] for f in (item.get("supported_features") or [])[:6] if str(f).strip()]
+        auth_methods = [str(a).strip()[:80] for a in (item.get("authentication_methods") or [])[:4] if str(a).strip()]
+        category_tokens = [tok.lower() for tok in effective_category.replace("/", " ").split() if len(tok) > 2]
+
+        ai_provider_model = AlternativeProvider(
+            id=f"ai-{_slugify_id(provider_name)}-{_slugify_id(api_name)}"[:60],
+            provider_name=provider_name,
+            api_name=api_name,
+            category=effective_category,
+            description=str(item.get("description") or f"AI-recommended alternative in {effective_category}.")[:360],
+            website_url=website_url or "",
+            documentation_url=documentation_url or "",
+            main_functionality=str(item.get("main_functionality") or effective_category)[:240],
+            supported_features=features,
+            authentication_methods=auth_methods,
+            pricing_model=str(item.get("pricing_model") or "See vendor pricing page")[:120],
+            pricing_details=str(item.get("pricing_details") or "")[:240] or None,
+            pricing_url=pricing_url,
+            openapi_spec_url=openapi_spec_url,
+            compatibility_notes=str(item.get("compatibility_notes") or f"Compatible alternative in {effective_category}.")[:280],
+            source_urls=[u for u in (documentation_url, website_url, pricing_url) if u],
+            verification_status="unverified",
+            api_endpoint_url=verified_endpoint_url,
+            endpoint_status=endpoint_status,
+            identity_keywords=[provider_name.lower()],
+            feature_tags=list({*category_tokens, *(f.lower() for f in features)}),
+        )
+
+        if _is_self(ai_provider_model, target_url, target_hostname):
+            continue
+
+        score, computed_reason = calculate_relevance(
+            ai_provider_model,
+            target_url,
+            target_hostname,
+            target_category=effective_category,
+            detected_signals=detected_signals,
+            operation_context=operation_context,
+        )
+        ai_reason = str(item.get("relevance_reason") or "").strip()
+        final_reason = f"{ai_reason} ({computed_reason})" if ai_reason else computed_reason
+
+        validated_items.append({
+            "id": ai_provider_model.id,
+            "provider_name": ai_provider_model.provider_name,
+            "api_name": ai_provider_model.api_name,
+            "category": effective_category,
+            "description": ai_provider_model.description,
+            "website_url": website_url,
+            "documentation_url": documentation_url,
+            "api_endpoint_url": verified_endpoint_url,
+            "endpoint_status": endpoint_status,
+            "main_functionality": ai_provider_model.main_functionality,
+            "supported_features": ai_provider_model.supported_features,
+            "authentication_methods": ai_provider_model.authentication_methods,
+            "pricing_model": ai_provider_model.pricing_model,
+            "pricing_details": ai_provider_model.pricing_details,
+            "pricing_url": pricing_url,
+            "openapi_spec_url": openapi_spec_url,
+            "compatibility_notes": ai_provider_model.compatibility_notes,
+            "source_urls": ai_provider_model.source_urls,
+            "verification_status": "unverified",
+            "last_updated": now_iso,
+            "relevance_score": score,
+            "relevance_reason": final_reason[:360],
+            "discovery_source": "ai_recommended",
+            "metadata_verification_status": "ai_recommended",
+            "relevance_confidence": None,
+        })
+        seen_providers.add(provider_name.casefold())
+        seen_apis.add(api_name.casefold())
+
+    if validated_items and not is_cached:
+        await cache.set_json(
+            cache_key,
+            {"alternatives": raw_items},
+            ttl_seconds=1800,
+        )
+
+    return validated_items, None, is_cached
+
+
 # ── Core Discovery Service ──────────────────────────────────────────────────────
+
+def has_local_catalogue(category: Optional[str]) -> bool:
+    """Return True if the built-in verified catalogue contains entries for `category`."""
+    if not category:
+        return False
+    return bool(_VERIFIED_CATALOGUE.get(category))
+
 
 async def discover_alternatives(
     target_url: str,
@@ -1265,16 +1522,46 @@ async def discover_alternatives(
     live_cached = False
     live_retrieved_at = None
     live_count = 0
+    ai_count = 0
     live_failed = False
     if include_live:
+        existing_provider_names = {str(item["provider_name"]).casefold() for item in results}
+        existing_api_names = {str(item["api_name"]).casefold() for item in results}
+
+        # 1. Run AI-powered alternative API recommendation (Azure / OpenAI) if configured
+        ai_items, ai_warning, ai_was_cached = await _ai_recommend_alternatives(
+            effective_category=effective_category,
+            target_url=target_url,
+            target_hostname=target_hostname,
+            existing_provider_names=existing_provider_names,
+            existing_api_names=existing_api_names,
+            limit=limit,
+            force=refresh_live,
+            detected_signals=detected_signals,
+            operation_context=operation_context,
+        )
+        for item in ai_items:
+            p_cf = str(item["provider_name"]).casefold()
+            a_cf = str(item["api_name"]).casefold()
+            if p_cf in existing_provider_names or a_cf in existing_api_names:
+                continue
+            results.append(item)
+            existing_provider_names.add(p_cf)
+            existing_api_names.add(a_cf)
+            ai_count += 1
+        if ai_warning:
+            live_warning = ai_warning
+        if ai_was_cached:
+            live_cached = True
+
+        # 2. Query live API directory alongside AI recommendations
         try:
             from app.services.live_api_discovery_service import discover_live
             live_data = await discover_live(effective_category, target_hostname, limit=max(limit * 3, 10), force=refresh_live)
-            live_cached = bool(live_data.get("is_cached"))
+            live_cached = live_cached or bool(live_data.get("is_cached"))
             live_retrieved_at = live_data.get("retrieved_at")
-            live_warning = live_data.get("warning")
-            existing_provider_names = {str(item["provider_name"]).casefold() for item in results}
-            existing_api_names = {str(item["api_name"]).casefold() for item in results}
+            if live_data.get("warning"):
+                live_warning = live_data.get("warning") if not live_warning else f"{live_warning} {live_data.get('warning')}"
             for item in live_data.get("alternatives", []):
                 if item["provider_name"].casefold() in existing_provider_names or item["api_name"].casefold() in existing_api_names:
                     continue
@@ -1300,9 +1587,11 @@ async def discover_alternatives(
                 existing_api_names.add(item["api_name"].casefold())
                 live_count += 1
         except Exception as exc:
-            logger.warning("Live alternative discovery failed; using local catalogue: %s", type(exc).__name__)
-            live_warning = "Live discovery unavailable; showing local catalogue recommendations."
-            live_failed = True
+            logger.warning("Live alternative discovery failed; keeping available results: %s", type(exc).__name__)
+            if ai_count == 0:
+                fallback_msg = "Live discovery unavailable; showing local catalogue recommendations."
+                live_warning = f"{live_warning} {fallback_msg}".strip() if live_warning else fallback_msg
+                live_failed = True
 
     # Sort descending by relevance_score
     results.sort(key=lambda x: x["relevance_score"], reverse=True)
@@ -1311,8 +1600,15 @@ async def discover_alternatives(
     sources = {item.get("discovery_source", "local_catalogue") for item in results}
     source_label = "combined" if len(sources) > 1 else (next(iter(sources)) if sources else "local_catalogue")
     local_count = sum(item.get("discovery_source") == "local_catalogue" for item in results)
+    ai_count = sum(item.get("discovery_source") == "ai_recommended" for item in results)
     live_count = sum(item.get("discovery_source") == "live_directory" for item in results)
-    source_summary = f"{local_count} local catalogue and {live_count} live directory matches for {effective_category}. Relevance is not a security score."
+    if ai_count > 0:
+        source_summary = (
+            f"{local_count} local catalogue, {ai_count} AI-recommended, and {live_count} live directory "
+            f"matches for {effective_category}. Relevance is not a security score."
+        )
+    else:
+        source_summary = f"{local_count} local catalogue and {live_count} live directory matches for {effective_category}. Relevance is not a security score."
     if live_warning:
         source_summary = f"{live_warning} {source_summary}"
 

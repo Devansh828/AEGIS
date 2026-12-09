@@ -40,7 +40,7 @@ export function ThemeToggle({ className = '' }: { className?: string }) {
       aria-label={`Switch to ${nextTheme} theme`}
       aria-pressed={isDark}
       title={`Switch to ${nextTheme} mode`}
-      className={`group relative inline-flex h-9 w-[68px] cursor-pointer items-center rounded-full border border-line bg-canvas p-1 transition-all duration-200 hover:border-forest/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)] ${className}`}
+      className={`group relative inline-flex h-11 w-[68px] cursor-pointer items-center rounded-full border border-line bg-canvas p-1 transition-all duration-200 hover:border-forest/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aegis-focus)] ${className}`}
     >
       {/* Sliding Active Pill with Sun & Moon Icons — no plain dots */}
       <span

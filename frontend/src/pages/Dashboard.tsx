@@ -7,8 +7,6 @@ import {
   Globe,
   ArrowRight,
   Search,
-  User,
-  Users,
   RefreshCw,
   History,
   FileCode2,
@@ -24,6 +22,7 @@ import { useScan } from '../hooks/useScan';
 import { getScanHistory } from '../services/api';
 import type { ScanSummary } from '../types';
 import { Button, Badge, SeverityBadge } from '../components/ui';
+import WorkplaceTargetSelector from '../components/WorkplaceTargetSelector';
 import { parseApiTimestamp } from '../lib/dateTime';
 
 const SAMPLE_PRESETS = [
@@ -47,11 +46,11 @@ function formatStarted(value?: string) {
 }
 
 function scoreTone(score?: number | null) {
-  if (score === undefined || score === null) return { text: 'text-muted', grade: '—', bar: '#6B7280' };
-  if (score >= 90) return { text: 'text-safe', grade: 'A+', bar: '#10B981' };
-  if (score >= 75) return { text: 'text-info', grade: 'B', bar: '#3B82F6' };
-  if (score >= 50) return { text: 'text-medium', grade: 'C', bar: '#F59E0B' };
-  return { text: 'text-critical', grade: 'F', bar: '#EF4444' };
+  if (score === undefined || score === null) return { text: 'text-muted', grade: '—', bar: 'var(--color-muted)' };
+  if (score >= 90) return { text: 'text-safe', grade: 'A+', bar: 'var(--aegis-safe-fg)' };
+  if (score >= 75) return { text: 'text-info', grade: 'B', bar: 'var(--aegis-info-fg)' };
+  if (score >= 50) return { text: 'text-medium', grade: 'C', bar: 'var(--aegis-medium-fg)' };
+  return { text: 'text-critical', grade: 'F', bar: 'var(--aegis-critical-fg)' };
 }
 
 const statusTone: Record<string, string> = {
@@ -68,22 +67,21 @@ export default function Dashboard() {
   const { currentWorkspace } = useWorkspace();
   const { isLoading, error, startScan, scan } = useScan();
   const [url, setUrl] = useState('');
-  const [scanScope, setScanScope] = useState<'workspace' | 'personal'>('workspace');
   const [recentScans, setRecentScans] = useState<ScanSummary[]>([]);
   const [totalScans, setTotalScans] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'error'>('loading');
 
   const loadRecentScans = useCallback(() => {
-    setHistoryState('loading');
-    getScanHistory(10, 0, 'workspace', currentWorkspace?.id)
+    const historyScope = currentWorkspace ? 'workspace' : 'my';
+    getScanHistory(10, 0, historyScope, currentWorkspace?.id)
       .then((r) => {
         setRecentScans(r.scans);
         setTotalScans(r.total);
         setHistoryState('ready');
       })
       .catch(() => setHistoryState('error'));
-  }, [currentWorkspace?.id]);
+  }, [currentWorkspace]);
 
   useEffect(() => {
     loadRecentScans();
@@ -100,7 +98,7 @@ export default function Dashboard() {
     if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
       return toast.error('URL must begin with http:// or https://');
     }
-    const targetWorkspaceId = user && scanScope === 'workspace' ? currentWorkspace?.id : null;
+    const targetWorkspaceId = user && currentWorkspace ? currentWorkspace.id : null;
     await startScan(trimmed, undefined, targetWorkspaceId);
   };
 
@@ -126,38 +124,38 @@ export default function Dashboard() {
     {
       label: 'Assessments',
       value: totalScans,
-      note: 'Saved in this workspace',
+      note: currentWorkspace ? `Saved in ${currentWorkspace.name}` : 'Saved in Personal (Private)',
       icon: History,
-      color: 'var(--aegis-accent)',
-      bg: 'rgba(16,185,129,0.08)',
-      border: 'rgba(16,185,129,0.2)',
+      color: 'var(--aegis-safe-fg)',
+      bg: 'var(--aegis-safe-bg)',
+      border: 'color-mix(in srgb, var(--aegis-safe-fg) 24%, transparent)',
     },
     {
       label: 'Avg Score',
       value: avgScore !== null ? `${avgScore.toFixed(0)}` : '—',
       note: 'Across completed scans',
       icon: TrendingUp,
-      color: avgScore !== null && avgScore >= 75 ? '#10B981' : avgScore !== null && avgScore >= 50 ? '#F59E0B' : '#6B7280',
-      bg: 'rgba(99,102,241,0.08)',
-      border: 'rgba(99,102,241,0.2)',
+      color: avgScore !== null && avgScore >= 75 ? 'var(--aegis-safe-fg)' : avgScore !== null && avgScore >= 50 ? 'var(--aegis-medium-fg)' : 'var(--color-muted)',
+      bg: avgScore !== null && avgScore >= 75 ? 'var(--aegis-safe-bg)' : avgScore !== null && avgScore >= 50 ? 'var(--aegis-medium-bg)' : 'var(--color-elevated)',
+      border: avgScore !== null && avgScore >= 75 ? 'color-mix(in srgb, var(--aegis-safe-fg) 24%, transparent)' : avgScore !== null && avgScore >= 50 ? 'color-mix(in srgb, var(--aegis-medium-fg) 24%, transparent)' : 'var(--color-line)',
     },
     {
       label: 'Healthy',
       value: passedScans,
       note: 'Score of 75 or higher',
       icon: Shield,
-      color: '#10B981',
-      bg: 'rgba(16,185,129,0.08)',
-      border: 'rgba(16,185,129,0.2)',
+      color: 'var(--aegis-safe-fg)',
+      bg: 'var(--aegis-safe-bg)',
+      border: 'color-mix(in srgb, var(--aegis-safe-fg) 24%, transparent)',
     },
     {
       label: 'Needs Review',
       value: criticalExposures,
       note: 'Score below 50',
       icon: AlertCircle,
-      color: criticalExposures > 0 ? '#EF4444' : '#6B7280',
-      bg: criticalExposures > 0 ? 'rgba(239,68,68,0.08)' : 'rgba(107,114,128,0.08)',
-      border: criticalExposures > 0 ? 'rgba(239,68,68,0.2)' : 'rgba(107,114,128,0.2)',
+      color: criticalExposures > 0 ? 'var(--aegis-critical-fg)' : 'var(--color-muted)',
+      bg: criticalExposures > 0 ? 'var(--aegis-critical-bg)' : 'var(--color-elevated)',
+      border: criticalExposures > 0 ? 'color-mix(in srgb, var(--aegis-critical-fg) 24%, transparent)' : 'var(--color-line)',
     },
   ];
 
@@ -170,7 +168,7 @@ export default function Dashboard() {
             <span className="dash-kicker-dot" />
             <span className="dash-kicker-text">SECURITY OVERVIEW</span>
             <span className="dash-slash">/</span>
-            <span className="dash-kicker-scope">{currentWorkspace?.name ?? 'Personal workspace'}</span>
+            <span className="dash-kicker-scope">{currentWorkspace?.name ?? 'Personal (Private)'}</span>
           </div>
           <h1 className="dash-heading-title">Know where your APIs stand.</h1>
           <p className="dash-heading-subtitle">Run an evidence-led security review and see what needs attention first.</p>
@@ -213,29 +211,10 @@ export default function Dashboard() {
           <p className="dash-scan-description">Enter a public API endpoint. AEGIS checks transport, response policy, data exposure, and reputation.</p>
           <form onSubmit={handleSubmit} className="dash-scan-form">
             {user && (
-              <div className="dash-scope-row">
-                <span className="dash-scope-label">Save results to</span>
-                <div role="group" aria-label="Scan retention scope" className="dash-scope-switch">
-                  <button
-                    type="button"
-                    className={`dash-scope-btn ${scanScope === 'workspace' ? 'is-active' : ''}`}
-                    aria-pressed={scanScope === 'workspace'}
-                    onClick={() => setScanScope('workspace')}
-                  >
-                    <Users size={14} />
-                    <span>Workspace</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`dash-scope-btn ${scanScope === 'personal' ? 'is-active' : ''}`}
-                    aria-pressed={scanScope === 'personal'}
-                    onClick={() => setScanScope('personal')}
-                  >
-                    <User size={14} />
-                    <span>Personal</span>
-                  </button>
-                </div>
-              </div>
+              <WorkplaceTargetSelector
+                label="Which workplace are you working in?"
+                className="mb-1"
+              />
             )}
             <div className="dash-url-row"><div className="dash-url-field"><Globe size={18} /><label htmlFor="api-url-input" className="sr-only">Target API URL</label><input id="api-url-input" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://api.example.com/v1" disabled={isLoading || watching} /></div><Button id="start-scan-btn" type="submit" variant="primary" disabled={!url.trim() || isLoading || watching} isLoading={isLoading || watching} leftIcon={<Scan size={16} />}>{watching ? 'Checking…' : 'Run assessment'}</Button></div>
             <div className="dash-presets"><span>TRY AN EXAMPLE</span>{SAMPLE_PRESETS.map((preset) => <button key={preset.url} type="button" onClick={() => setUrl(preset.url)} disabled={isLoading || watching}>{preset.label}</button>)}</div>
@@ -310,9 +289,9 @@ export default function Dashboard() {
             <h2>Recent assessments</h2>
           </div>
           <div className="dash-recent-tools">
-            <label className="dash-search">
+            <label htmlFor="dashboard-recent-search" className="dash-search">
               <Search size={15} />
-              <input aria-label="Filter recent scans" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search endpoints" />
+              <input id="dashboard-recent-search" name="dashboard-recent-search" aria-label="Filter recent scans" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search endpoints" />
             </label>
             {recentScans.length > 0 && <Button variant="ghost" size="sm" onClick={() => navigate('/history')} rightIcon={<ArrowRight size={15} />}>All activity</Button>}
           </div>
@@ -320,7 +299,7 @@ export default function Dashboard() {
         {historyState === 'error' ? (
           <div className="dash-state-box">
             <div><strong>We couldn't load your activity</strong><p>The scan history service did not respond.</p></div>
-            <Button variant="secondary" size="sm" onClick={loadRecentScans} leftIcon={<RefreshCw size={14} />}>Try again</Button>
+            <Button variant="secondary" size="sm" onClick={() => { setHistoryState('loading'); loadRecentScans(); }} leftIcon={<RefreshCw size={14} />}>Try again</Button>
           </div>
         ) : historyState === 'loading' ? (
           <div className="dash-loading-list" aria-busy="true" aria-label="Loading recent scans">
@@ -358,7 +337,14 @@ export default function Dashboard() {
                       key={s.id}
                       onClick={() => navigate(`/scan/${s.id}`)}
                       tabIndex={0}
-                      onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/scan/${s.id}`); }}
+                      role="link"
+                      aria-label={`Open assessment for ${s.hostname}`}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          navigate(`/scan/${s.id}`);
+                        }
+                      }}
                     >
                       <td>
                         <strong>{s.hostname}</strong>
@@ -380,13 +366,13 @@ export default function Dashboard() {
                       </td>
                       <td>
                         <span className="dash-status">
-                          <i className={statusTone[s.status] ?? 'bg-muted'} />
+                          <i className={statusTone[s.status] ?? 'bg-muted'} aria-hidden="true" />
                           {s.status}
                           {s.highest_severity && <SeverityBadge severity={s.highest_severity} size="xs" />}
                         </span>
                       </td>
                       <td><time dateTime={s.started_at}>{formatStarted(s.started_at)}</time></td>
-                      <td><ArrowRight size={16} /></td>
+                      <td><ArrowRight size={16} aria-hidden="true" /></td>
                     </tr>
                   );
                 })}

@@ -6,6 +6,7 @@ import {
   KeyRound,
   Sparkles,
 } from 'lucide-react';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 
 export interface MascotPrompt {
   id: string;
@@ -74,6 +75,7 @@ export default function AegisSentinelMascot({
   className = '',
   hideHeader = false,
 }: AegisSentinelMascotProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [activePromptId, setActivePromptId] = useState<string>(SECURITY_PROMPTS[0].id);
   const [pupilOffset, setPupilOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [visorOffset, setVisorOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -81,6 +83,7 @@ export default function AegisSentinelMascot({
 
   // Smoothly track cursor across viewport: both visor and pupils shift with natural parallax
   useEffect(() => {
+    if (prefersReducedMotion) return;
     let animId: number;
     let targetPupilX = 0;
     let targetPupilY = 0;
@@ -143,7 +146,7 @@ export default function AegisSentinelMascot({
       window.removeEventListener('mousemove', handleMouseMove);
       cancelAnimationFrame(animId);
     };
-  }, []);
+  }, [prefersReducedMotion]);
 
   const handlePromptClick = (prompt: MascotPrompt) => {
     setActivePromptId(prompt.id);

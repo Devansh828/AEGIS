@@ -1,29 +1,30 @@
 """
-app/models/__init__.py — ORM models package.
+app/models/__init__.py — ORM models package (11 unified tables).
 """
-from app.models.scan import Scan
-from app.models.finding import Finding
-from app.models.scheduled_scan import ScheduledScan, ScheduledScanExecution
 from app.models.user import User
 from app.models.workspace import (
     Workspace,
     WorkspaceMember,
+    WorkspaceProject,
     WorkspaceApi,
-    WorkspaceSecurityPolicy,
     WorkspaceIncident,
-    WorkspaceNotification,
+    WorkspaceTask,
+    WorkspaceMessage,
 )
+from app.models.scheduled_scan import ScheduledScan
+from app.models.scan import Scan
+from app.models.finding import Finding
 
 __all__ = [
-    "Scan",
-    "Finding",
-    "ScheduledScan",
-    "ScheduledScanExecution",
     "User",
     "Workspace",
     "WorkspaceMember",
+    "WorkspaceProject",
     "WorkspaceApi",
-    "WorkspaceSecurityPolicy",
+    "ScheduledScan",
+    "Scan",
+    "Finding",
     "WorkspaceIncident",
-    "WorkspaceNotification",
+    "WorkspaceTask",
+    "WorkspaceMessage",
 ]

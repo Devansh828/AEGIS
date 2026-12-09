@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import AsyncSessionLocal
+from app import database as app_db
 from sqlalchemy import delete, select
 
 from app.config import get_settings
@@ -25,7 +25,12 @@ from app.schemas import TestResult
 from app.security.redaction import redact_headers, redact_value
 from app.security.url_validation import resolve_and_validate, validate_redirect_destination, URLValidationError
 from app.services.scoring import calculate_score
-from app.services.api_category_service import classify_api_from_result_json
+from app.services.api_category_service import (
+    classify_api_from_result_json,
+    classify_api_with_ai,
+    sync_workspace_api_category,
+)
+from app.services.cache_service import cache
 from app.services.visualization_service import (
     collect_latency_samples,
     build_flow_graph,
@@ -34,16 +39,6 @@ from app.services.visualization_service import (
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
-
-
-async def _sync_failed_workspace_scan(scan: Scan) -> None:
-    if not scan.user_id or not scan.workspace_id:
-        return
-    try:
-        from app.services.governance_automation import notify_scan_failure
-        await notify_scan_failure(scan.workspace_id, scan.user_id, scan.id)
-    except Exception as exc:
-        logger.warning("Failed scan notification path failed for scan %s: %s", scan.id, exc)
 
 
 async def run_scan(
@@ -103,8 +98,6 @@ async def run_scan(
                 scan.error_message = f"URL validation failed: {exc}"
                 scan.completed_at = datetime.now(timezone.utc)
                 scan.duration_ms = (time.monotonic() - started) * 1000
-        if scan:
-            await _sync_failed_workspace_scan(scan)
         return
 
     # ── Step 2: Primary HTTP request ────────────────────────────────────────
@@ -214,8 +207,6 @@ async def run_scan(
                 scan.error_message = "Request timed out"
                 scan.completed_at = datetime.now(timezone.utc)
                 scan.duration_ms = (time.monotonic() - started) * 1000
-        if scan:
-            await _sync_failed_workspace_scan(scan)
         return
     except Exception as exc:
         scan_events.append({"stage": "request_error", "error": str(exc)[:500]})
@@ -227,8 +218,6 @@ async def run_scan(
                 scan.error_message = str(exc)[:500]
                 scan.completed_at = datetime.now(timezone.utc)
                 scan.duration_ms = (time.monotonic() - started) * 1000
-        if scan:
-            await _sync_failed_workspace_scan(scan)
         return
 
     # ── Step 3: Run security modules & latency sampling concurrently ──────
@@ -314,12 +303,14 @@ async def run_scan(
     if operation_context:
         result_payload["operation_context"] = operation_context
 
-    # ── Step 8b: API Category Identification ────────────────────────────────
+    # ── Step 8b: API Category Identification (Heuristics + Dynamic AI) ────────
+    detected_category_name: Optional[str] = None
     try:
-        cat_result = classify_api_from_result_json(
+        cat_result = await classify_api_with_ai(
             url,
             result_json_dict=result_payload,
         )
+        detected_category_name = cat_result.category
         result_payload["api_category"] = {
             "category": cat_result.category,
             "confidence": cat_result.confidence,
@@ -355,7 +346,8 @@ async def run_scan(
 
     duration_ms = (time.monotonic() - started) * 1000
 
-    # ── Step 10: Update scan record ──────────────────────────────────────────
+    # ── Step 10: Update scan record & sync WorkspaceApi category ────────────
+    synced_workspace_apis = 0
     async with db.begin():
         result_q = await db.execute(select(Scan).where(Scan.id == scan_id))
         scan = result_q.scalar_one_or_none()
@@ -379,31 +371,62 @@ async def run_scan(
         for finding in db_findings:
             db.add(finding)
 
-    # ── Step 11: Workspace governance processing ─────────────────────────────
-    findings_dicts = [{
-        "id": finding.id, "title": finding.title, "category": finding.category,
-        "severity": finding.severity, "confidence": finding.confidence, "status": finding.status,
-        "evidence": finding.evidence, "description": finding.description,
-        "why_it_matters": finding.why_it_matters, "remediation": finding.remediation,
-        "rule_reference": finding.rule_reference,
-    } for finding in db_findings]
+        if scan.workspace_id and detected_category_name:
+            synced_workspace_apis = await sync_workspace_api_category(
+                db,
+                scan.workspace_id,
+                scan.url,
+                detected_category_name,
+                overwrite=False,
+                invalidate_cache=False,
+            )
+
+    # ── Step 11: Workspace governance processing (incidents on high/critical) ──
+    findings_dicts = [
+        {
+            "id": finding.id,
+            "title": finding.title,
+            "category": finding.category,
+            "severity": finding.severity,
+            "confidence": finding.confidence,
+            "status": finding.status,
+            "evidence": finding.evidence,
+            "description": finding.description,
+            "why_it_matters": finding.why_it_matters,
+            "remediation": finding.remediation,
+            "rule_reference": finding.rule_reference,
+        }
+        for finding in db_findings
+    ]
     if scan.workspace_id:
         try:
             from app.services.governance_automation import process_workspace_scan
+
             await process_workspace_scan(
-                {"id": scan.id, "workspace_id": scan.workspace_id, "user_id": scan.user_id,
-                 "url": scan.url, "target_url": scan.url, "score": scan.assessment_score,
-                 "result_json": scan.result_json}, findings_dicts,
+                {
+                    "id": scan.id,
+                    "workspace_id": scan.workspace_id,
+                    "user_id": scan.user_id,
+                    "url": scan.url,
+                    "target_url": scan.url,
+                    "score": scan.assessment_score,
+                    "result_json": scan.result_json,
+                },
+                findings_dicts,
             )
         except Exception as exc:
             logger.exception("Workspace scan governance processing failed for %s: %s", scan.id, exc)
+    await cache.invalidate_scan_caches(scan.id, workspace_id=scan.workspace_id)
+    if scan.workspace_id and synced_workspace_apis > 0:
+        await cache.delete(f"ws:apis:{scan.workspace_id}", "categories:all")
+        await cache.delete_prefix(f"ws:analytics:{scan.workspace_id}:")
 
 
 async def run_scan_in_new_session(
     scan_id: str, url: str, **kwargs: Any
 ) -> None:
     """Run a scan in a session owned by the worker, never the HTTP request."""
-    async with AsyncSessionLocal() as db:
+    async with app_db.AsyncSessionLocal() as db:
         try:
             await run_scan(scan_id, url, db, **kwargs)
         except Exception as exc:
@@ -416,4 +439,3 @@ async def run_scan_in_new_session(
                 scan.error_message = f"Scan execution failed: {type(exc).__name__}"[:2000]
                 scan.completed_at = datetime.now(timezone.utc)
                 await db.commit()
-                await _sync_failed_workspace_scan(scan)

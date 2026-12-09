@@ -14,12 +14,16 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
+import { useWorkspace } from '../contexts/WorkspaceContext';
 import { createScan, getErrorMessage } from '../services/api';
 import BrandLogo from '../components/BrandLogo';
+import WorkplaceTargetSelector from '../components/WorkplaceTargetSelector';
+import { SkipLink } from '../components/ui';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { Badge } from '../components/ui';
 import AegisSentinelMascot, { type MascotPrompt } from '../components/AegisSentinelMascot';
 import ConnectedNeuronsCanvas from '../components/ConnectedNeuronsCanvas';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 
 const SAMPLE_PRESETS = [
   { label: 'GitHub', url: 'https://api.github.com' },
@@ -101,8 +105,10 @@ const REPORT_ITEMS = [
 ];
 
 export default function LandingPage() {
+  const prefersReducedMotion = useReducedMotion();
   const navigate = useNavigate();
-  const { session } = useAuth();
+  const { session, user } = useAuth();
+  const { currentWorkspace } = useWorkspace();
   const scanInputId = useId();
   const [targetUrl, setTargetUrl] = useState('');
   const [isScanning, setIsScanning] = useState(false);
@@ -140,7 +146,8 @@ export default function LandingPage() {
     try {
       setIsScanning(true);
       toast.loading('Initiating scan…', { id: 'scan-toast' });
-      const scan = await createScan(url, 'Triggered from AEGIS landing page');
+      const targetWorkspaceId = user && currentWorkspace ? currentWorkspace.id : null;
+      const scan = await createScan(url, 'Triggered from AEGIS landing page', targetWorkspaceId);
       toast.success('Scan initiated', { id: 'scan-toast' });
       navigate(`/scan/${scan.id}`);
     } catch (err) {
@@ -153,7 +160,7 @@ export default function LandingPage() {
     setTargetUrl(prompt.sampleUrl);
     const scanSection = document.getElementById('scan');
     if (scanSection) {
-      scanSection.scrollIntoView({ behavior: 'smooth' });
+      scanSection.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth' });
     }
     const scanInput = document.getElementById(scanInputId);
     if (scanInput) {
@@ -170,6 +177,7 @@ export default function LandingPage() {
 
   return (
     <div className="page-landing refresh-site">
+      <SkipLink />
       <header className="site-nav">
         <div className="site-nav-inner">
           <BrandLogo to="/" size="sm" subtitle="API security, made clear" />
@@ -224,7 +232,7 @@ export default function LandingPage() {
             aria-hidden="true"
           />
 
-          <div className="relative z-10 max-w-4xl mx-auto text-center px-4">
+          <div className="home-hero-copy relative z-10 max-w-4xl mx-auto text-center px-4">
             <div className="home-eyebrow inline-flex items-center gap-2">
               <span className="home-eyebrow-dot" /> API SECURITY CHECKS, MADE SIMPLE
             </div>
@@ -238,24 +246,33 @@ export default function LandingPage() {
             </p>
 
             {/* Clean Centered Search Bar */}
-            <form onSubmit={handleScanSubmit} className="home-scan-form home-scan-form-centered max-w-2xl mx-auto mt-7">
-              <label htmlFor={scanInputId} className="sr-only">Public API endpoint</label>
-              <div className="home-scan-control">
-                <Globe size={18} className="text-muted" />
-                <input
-                  id={scanInputId}
-                  type="url"
-                  value={targetUrl}
-                  onChange={(event) => setTargetUrl(event.target.value)}
-                  placeholder="https://api.example.com/v1"
-                  disabled={isScanning}
-                  aria-label="Public API endpoint URL"
+            <div className="mx-auto mt-7 max-w-2xl">
+              {user && (
+                <WorkplaceTargetSelector
+                  label="Which workplace are you working in?"
+                  compact
+                  className="mb-3 bg-paper/95 shadow-xs"
                 />
-                <button type="submit" disabled={isScanning || !targetUrl.trim()}>
-                  {isScanning ? 'Starting…' : 'Run security check'} <ArrowRight size={17} />
-                </button>
-              </div>
-            </form>
+              )}
+              <form onSubmit={handleScanSubmit} className="home-scan-form home-scan-form-centered !mt-0">
+                <label htmlFor={scanInputId} className="sr-only">Public API endpoint</label>
+                <div className="home-scan-control">
+                  <Globe size={18} className="text-muted" aria-hidden="true" />
+                  <input
+                    id={scanInputId}
+                    type="url"
+                    value={targetUrl}
+                    onChange={(event) => setTargetUrl(event.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    disabled={isScanning}
+                    aria-label="Public API endpoint URL"
+                  />
+                  <button type="submit" disabled={isScanning || !targetUrl.trim()}>
+                    {isScanning ? 'Starting…' : 'Run security check'} <ArrowRight size={17} aria-hidden="true" />
+                  </button>
+                </div>
+              </form>
+            </div>
 
             {/* "Try an example" Quick-Select Pills */}
             <div className="home-example-row justify-center mt-4 flex flex-wrap items-center gap-2">
@@ -318,11 +335,11 @@ export default function LandingPage() {
                   <div className="home-report-score-line my-5 flex items-baseline justify-between">
                     <div>
                       <small className="block text-xs uppercase tracking-wider text-muted font-mono font-medium">Overall score</small>
-                      <strong className="text-4xl sm:text-5xl font-sans font-bold text-emerald-600 dark:text-emerald-400">
+                      <strong className="text-4xl sm:text-5xl font-sans font-bold !text-safe">
                         92<span className="text-xl text-muted font-normal">/100</span>
                       </strong>
                     </div>
-                    <span className="home-report-grade font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
+                    <span className="home-report-grade font-mono text-sm font-bold !text-safe bg-safe/10 px-3 py-1 rounded-full border border-safe/25">
                       Good (Grade A+)
                     </span>
                   </div>
@@ -331,7 +348,7 @@ export default function LandingPage() {
 
                   <div className="home-report-line flex items-center justify-between text-sm font-medium">
                     <span className="text-ink font-semibold flex items-center gap-2">
-                      <AlertTriangle className="h-4 w-4 text-amber-500" />
+                      <AlertTriangle className="h-4 w-4 text-high" aria-hidden="true" />
                       Content security policy
                     </span>
                     <Badge variant="warning" size="xs">Review needed</Badge>
@@ -356,7 +373,7 @@ export default function LandingPage() {
                 </div>
 
                 <div className="pt-3 border-t border-line flex items-center justify-between">
-                  <a href="#scan" className="inline-flex items-center gap-2 text-sm font-semibold text-forest hover:underline">
+                  <a href="#scan" className="inline-flex min-h-8 items-center gap-2 py-1 text-sm font-semibold text-forest hover:underline">
                     Run your own check <ArrowRight size={15} />
                   </a>
                   <span className="font-mono text-xs text-muted">4 pillars verified</span>
@@ -480,7 +497,7 @@ export default function LandingPage() {
       </main>
 
       <footer className="home-footer">
-        <BrandLogo to="/" size="sm" subtitle="API security, made clear" />
+        <BrandLogo to="/" size="sm" subtitle="API security, made clear" inverted />
         <div>
           <a href="#method">How it works</a>
           <Link to="/spec">API catalog</Link>

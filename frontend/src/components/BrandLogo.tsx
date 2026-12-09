@@ -59,7 +59,7 @@ export default function BrandLogo({
         <span className="flex items-center gap-2 leading-none">
           <span
             className={`${s.title} font-display font-semibold uppercase leading-none`}
-            style={{ letterSpacing: '0.14em', color: 'var(--color-ink)' }}
+            style={{ letterSpacing: '0.14em', color: inverted ? '#FAF8F5' : 'var(--color-ink)' }}
           >
             Aegis
           </span>
@@ -79,7 +79,7 @@ export default function BrandLogo({
         {subtitle ? (
           <span
             className="brand-subtitle mt-1 hidden truncate font-mono text-[9px] uppercase leading-none xl:block"
-            style={{ letterSpacing: '0.2em', color: 'var(--color-muted)' }}
+            style={{ letterSpacing: '0.2em', color: inverted ? '#A8A29E' : 'var(--color-muted)' }}
           >
             {subtitle}
           </span>

@@ -18,13 +18,15 @@ import {
   Wrench,
   AlertTriangle,
   ArrowUpRight,
+  Compass,
   Sparkles,
   Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
+import { useWorkspace } from '../contexts/WorkspaceContext';
 import { useScan } from '../hooks/useScan';
-import { getReportUrl, createScan, explainFinding } from '../services/api';
+import { downloadReport, createScan, explainFinding, getErrorMessage } from '../services/api';
 import ScoreCard from '../components/ScoreCard';
 import TestResultCard from '../components/TestResultCard';
 import LatencyChart from '../components/LatencyChart';
@@ -48,6 +50,7 @@ export default function ScanResults() {
   const { scanId } = useParams<{ scanId: string }>();
   const navigate = useNavigate();
   const { session } = useAuth();
+  const { currentWorkspace } = useWorkspace();
   const { scan, findings, visualizations, isLoading, isPolling, error, loadScan } = useScan();
 
   const [findingSearch, setFindingSearch] = useState('');
@@ -55,6 +58,7 @@ export default function ScanResults() {
   const [expandedFindingId, setExpandedFindingId] = useState<string | null>(null);
   const [isRescanning, setIsRescanning] = useState(false);
   const [copiedEvidenceId, setCopiedEvidenceId] = useState<string | null>(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [aiExplanations, setAiExplanations] = useState<Record<string, string>>({});
   const [aiLoadingFinding, setAiLoadingFinding] = useState<string | null>(null);
   const [isVectorsModalOpen, setIsVectorsModalOpen] = useState(false);
@@ -70,7 +74,8 @@ export default function ScanResults() {
     try {
       setIsRescanning(true);
       toast.loading('Dispatching new audit for target…', { id: 'rescan' });
-      const newScan = await createScan(scan.url, 'Re-scan triggered from results page');
+      const targetWorkspaceId = scan.workspace_id ?? currentWorkspace?.id ?? null;
+      const newScan = await createScan(scan.url, 'Re-scan triggered from results page', targetWorkspaceId);
       toast.success('New scan initiated!', { id: 'rescan' });
       navigate(`/scan/${newScan.id}`);
     } catch {
@@ -87,11 +92,25 @@ export default function ScanResults() {
     setTimeout(() => setCopiedEvidenceId(null), 2000);
   };
 
+  const handleDownloadReport = async () => {
+    if (!scan) return;
+    try {
+      setIsDownloadingPdf(true);
+      toast.loading('Preparing compliance-ready PDF report…', { id: 'pdf-export' });
+      await downloadReport(scan.id, `aegis-${scan.hostname || scan.id.slice(0, 8)}.pdf`);
+      toast.success('Compliance PDF report downloaded', { id: 'pdf-export' });
+    } catch (err) {
+      toast.error(getErrorMessage(err) || 'Failed to download PDF report', { id: 'pdf-export' });
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   const handleExplainFinding = async (findingId: string) => {
     if (!scanId || !session) { toast.error('Sign in to request a finding explanation.'); return; }
     setAiLoadingFinding(findingId);
     try { const explanation = await explainFinding(scanId, findingId); setAiExplanations((current) => ({ ...current, [findingId]: explanation })); }
-    catch (error) { const message = error instanceof Error ? error.message : 'AI explanation is unavailable.'; toast.error(message); }
+    catch (err) { toast.error(getErrorMessage(err) || 'AI explanation is unavailable.'); }
     finally { setAiLoadingFinding(null); }
   };
 
@@ -120,11 +139,11 @@ export default function ScanResults() {
             <Button
               variant="secondary"
               size="md"
+              leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
               onClick={() => {
                 if (scanId) loadScan(scanId);
               }}
             >
-              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
               Retry loading
             </Button>
             <Button
@@ -132,7 +151,8 @@ export default function ScanResults() {
               size="md"
               onClick={() => navigate(session ? '/dashboard' : '/')}
             >
-              &larr; {session ? 'Back to dashboard' : 'Back to home'}
+              <ArrowLeft className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              {session ? 'Back to dashboard' : 'Back to home'}
             </Button>
           </div>
         </div>
@@ -265,16 +285,16 @@ export default function ScanResults() {
                 Re-scan
               </Button>
 
-              <a
-                href={getReportUrl(scan.id)}
-                download
+              <button
+                type="button"
                 id="download-report-btn"
-                className="aegis-primary-action w-full justify-center sm:w-auto"
-                onClick={() => toast.success('Downloading compliance-ready PDF report…')}
+                className="aegis-primary-action w-full justify-center sm:w-auto disabled:opacity-60"
+                disabled={isDownloadingPdf}
+                onClick={handleDownloadReport}
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                <span>Export PDF report</span>
-              </a>
+                <span>{isDownloadingPdf ? 'Exporting PDF…' : 'Export PDF report'}</span>
+              </button>
             </>
           ) : null}
         </div>
@@ -309,11 +329,11 @@ export default function ScanResults() {
           <div className="p-5 pb-7">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
               <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-forest animate-ping" />
+                <span className="h-2 w-2 rounded-full bg-forest animate-ping" aria-hidden="true" />
                 <p className="break-all font-mono text-[12px] text-muted">{scan.url}</p>
               </div>
               <div className="flex items-center gap-2 font-mono text-[11px] text-forest">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 <span>Executing telemetry probes…</span>
               </div>
             </div>
@@ -374,7 +394,7 @@ export default function ScanResults() {
           </nav>
 
           <div className="report-workspace-content">
-          <section id="report-overview" className="grid items-stretch gap-4 xl:grid-cols-2" aria-label="Score and capture">
+          <section id="report-overview" className="grid min-w-0 grid-cols-1 items-stretch gap-4 xl:grid-cols-2" aria-label="Score and capture">
             <ScoreCard
               scan={scan}
               findings={findings}
@@ -390,7 +410,7 @@ export default function ScanResults() {
             {/* Recommendations CTA neatly integrated below endpoint profile */}
             <div className="report-recommendations-cta" aria-label="API recommendations">
               <div className="report-recommendations-left">
-                <span className="report-recommendations-icon"><Sparkles size={20} /></span>
+                <span className="report-recommendations-icon" aria-hidden="true"><Compass size={20} /></span>
                 <div>
                   <p>LOOKING FOR AN ALTERNATIVE?</p>
                   <h2>Explore API recommendations</h2>
@@ -403,7 +423,7 @@ export default function ScanResults() {
             </div>
           </section>
 
-          <section id="report-vectors" aria-labelledby="vectors-heading" className="space-y-3">
+          <section id="report-vectors" aria-labelledby="vectors-heading" className="min-w-0 space-y-3">
             <div className="flex flex-col justify-between gap-2 border-b border-line pb-2.5 sm:flex-row sm:items-end">
               <div>
                 <p className="aegis-eyebrow">Vectors / evaluation</p>
@@ -438,7 +458,7 @@ export default function ScanResults() {
             </div>
           </section>
 
-          <section id="report-telemetry" aria-labelledby="telemetry-heading" className="space-y-4">
+          <section id="report-telemetry" aria-labelledby="telemetry-heading" className="min-w-0 space-y-4">
             <div className="border-b border-line pb-2.5">
               <p className="aegis-eyebrow">Telemetry / visual</p>
               <h2
@@ -454,7 +474,7 @@ export default function ScanResults() {
             ) : null}
 
             {visualizations ? (
-              <div className="grid items-start gap-4 xl:grid-cols-2">
+              <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-2">
                 <LatencyChart latency={visualizations.latency} />
                 <FindingsChart
                   findingsBySeverity={visualizations.findings_by_severity}
@@ -468,7 +488,7 @@ export default function ScanResults() {
           </section>
 
           {/* Disclosed Findings & Remediation — Always Visibly Rendered */}
-          <section id="report-findings" aria-labelledby="findings-heading" className="space-y-4">
+          <section id="report-findings" aria-labelledby="findings-heading" className="min-w-0 space-y-4">
             <div className="flex flex-col justify-between gap-3 border-b border-line pb-3 sm:flex-row sm:items-end">
               <div>
                 <p className="aegis-eyebrow">Findings / advisory</p>
@@ -776,9 +796,9 @@ export default function ScanResults() {
 
           {/* Assessment checks ledger overview */}
           <div className="rounded-xl border border-line bg-elevated/40 p-4">
-            <h4 className="font-mono text-xs font-bold uppercase tracking-wider text-forest mb-2">
+            <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-forest mb-2">
               Verification Standards
-            </h4>
+            </h3>
             <p className="text-xs text-muted leading-relaxed">
               Every score traces to verifiable, observable HTTP, TLS, and DNS observations without exploit payloads or data modification.
             </p>

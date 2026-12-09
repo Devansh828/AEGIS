@@ -164,18 +164,21 @@ async def create_operation_scan(
     }
 
     # ── 7. Create Scan ORM record ─────────────────────────────────────────────
+    from datetime import datetime, timezone
+
     scan_id = str(uuid.uuid4())
     scan = Scan(
         id=scan_id,
         url=validated_url,
         hostname=hostname,
         status="pending",
+        started_at=datetime.now(timezone.utc),
         user_id=user_id,
         user_email=user_email,
         workspace_id=request.workspace_id,
     )
-    async with db.begin():
-        db.add(scan)
+    db.add(scan)
+    await db.commit()
 
     # ── 8. Dispatch scan pipeline (background) ───────────────────────────────
     # NOTE: The caller (route handler) is responsible for wrapping this in a

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, History, FileCode2, Settings, LogOut, Users, ChevronDown, Plus, Globe, ShieldCheck, Check, Building2, Activity } from 'lucide-react';
+import { LayoutDashboard, History, FileCode2, Settings, LogOut, Users, ChevronDown, Plus, ShieldCheck, Check, Building2, Activity, User } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
-import { ThemeToggle } from './ui';
+import { useRovingFocus } from '../hooks/useRovingFocus';
+import { ThemeToggle, SkipLink } from './ui';
 import BrandLogo from './BrandLogo';
 import toast from 'react-hot-toast';
 
@@ -18,30 +19,92 @@ const routeNames: Record<string, string> = { dashboard: 'Overview', history: 'Sc
 
 type ActiveMenu = 'sidebar-workspace' | 'topbar-workspace' | 'sidebar-account' | 'topbar-account' | null;
 
+/**
+ * ARIA menu surface with the composite-widget keyboard model: Arrow Up/Down
+ * move between items, Home/End jump to the ends, Escape and Tab close.
+ */
+function RovingMenu({
+  label,
+  className,
+  onClose,
+  children,
+}: {
+  label: string;
+  className: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const { containerRef, onKeyDown } = useRovingFocus<HTMLDivElement>({
+    orientation: 'vertical',
+    onEscape: onClose,
+    onTabExit: onClose,
+  });
+  return (
+    <div ref={containerRef} onKeyDown={onKeyDown} role="menu" aria-label={label} className={className}>
+      {children}
+    </div>
+  );
+}
+
 export default function Layout({ children }: { children?: React.ReactNode } = {}) {
   const location = useLocation();
   const { user, signOut } = useAuth();
   const { workspaces, currentWorkspace, setCurrentWorkspace, invitations } = useWorkspace();
-  const [openMenu, setOpenMenu] = useState<ActiveMenu>(null);
-  useEffect(() => setOpenMenu(null), [location.pathname]);
+  const [menuState, setMenuState] = useState<{ path: string; menu: ActiveMenu }>({
+    path: location.pathname,
+    menu: null,
+  });
+  const openMenu = menuState.path === location.pathname ? menuState.menu : null;
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpenMenu(null); };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuState((prev) => ({ ...prev, menu: null }));
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   const displayName = user?.user_metadata?.full_name ?? user?.user_metadata?.name ?? user?.email?.split('@')[0] ?? 'Operator';
   const avatarUrl: string | undefined = user?.user_metadata?.avatar_url ?? user?.user_metadata?.picture;
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const showAvatar = Boolean(avatarUrl && avatarUrl !== failedAvatarUrl);
   const initials = displayName.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((part: string) => part[0]?.toUpperCase()).join('');
-  const sectionName = routeNames[location.pathname.split('/').filter(Boolean)[0] ?? 'dashboard'] ?? 'Console';
-  const close = () => setOpenMenu(null);
+  const pathSegments = location.pathname.split('/').filter(Boolean);
+  const sectionName =
+    pathSegments[0] === 'scan' && pathSegments[2] === 'recommendations'
+      ? 'Recommendations'
+      : (routeNames[pathSegments[0] ?? 'dashboard'] ?? 'Console');
+  const close = () => setMenuState({ path: location.pathname, menu: null });
   const toggleMenu = (target: NonNullable<ActiveMenu>) => {
-    setOpenMenu((prev) => (prev === target ? null : target));
+    setMenuState((prev) => ({
+      path: location.pathname,
+      menu: prev.path === location.pathname && prev.menu === target ? null : target,
+    }));
   };
   const signOutNow = async () => { close(); await signOut(); toast.success('Signed out.'); };
 
   const renderWorkspaceMenu = (placement: 'sidebar' | 'topbar' = 'sidebar') => (
-    <div className={`layout-menu workspace-menu workspace-menu--${placement}`} role="menu" aria-label="Switch workspace">
-      <p className="layout-menu-label">Your workspaces</p>
+    <RovingMenu className={`layout-menu workspace-menu workspace-menu--${placement}`} label="Switch workplace" onClose={close}>
+      <p className="layout-menu-label">Personal</p>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={currentWorkspace === null}
+        onClick={() => {
+          setCurrentWorkspace(null);
+          close();
+        }}
+        className="layout-menu-item"
+      >
+        <span className="menu-item-content">
+          <User size={15} /> Personal (Private)
+        </span>
+        <span className="layout-menu-meta">
+          {currentWorkspace === null && <Check size={15} />}
+        </span>
+      </button>
+
+      <p className="layout-menu-label">Workplaces</p>
       {workspaces.length ? (
         workspaces.map((ws) => (
           <button
@@ -55,7 +118,9 @@ export default function Layout({ children }: { children?: React.ReactNode } = {}
             }}
             className="layout-menu-item"
           >
-            <span>{ws.name}</span>
+            <span className="menu-item-content">
+              <Building2 size={15} /> {ws.name}
+            </span>
             <span className="layout-menu-meta">
               {ws.role}
               {ws.id === currentWorkspace?.id && <Check size={15} />}
@@ -63,50 +128,36 @@ export default function Layout({ children }: { children?: React.ReactNode } = {}
           </button>
         ))
       ) : (
-        <p className="layout-menu-empty">No workspaces yet</p>
+        <p className="layout-menu-empty">No workplaces yet</p>
       )}
-      <Link to="/team" onClick={close} className="layout-menu-item">
+      <Link to="/team" role="menuitem" onClick={close} className="layout-menu-item">
         <span className="menu-item-content">
-          <Plus size={15} /> Manage workspaces
+          <Plus size={15} /> Manage workplaces
         </span>
         <span />
       </Link>
-    </div>
+    </RovingMenu>
   );
 
   const renderAccountMenu = (placement: 'sidebar' | 'topbar' = 'sidebar') => (
-    <div className={`layout-menu account-menu account-menu--${placement}`} role="menu" aria-label="Account">
+    <RovingMenu className={`layout-menu account-menu account-menu--${placement}`} label="Account" onClose={close}>
       <div className="account-menu-heading">
         <strong className="account-user-name">{displayName}</strong>
         <span className="account-user-email">{user?.email}</span>
       </div>
-      <div className="account-menu-items">
-        <Link to="/team" role="menuitem" onClick={close} className="layout-menu-item">
-          <span className="menu-item-content">
-            <Users size={16} /> Team & workspaces
-          </span>
-        </Link>
-        <Link to="/" role="menuitem" onClick={close} className="layout-menu-item">
-          <span className="menu-item-content">
-            <Globe size={16} /> Public site
-          </span>
-        </Link>
-        <Link to="/settings" role="menuitem" onClick={close} className="layout-menu-item">
-          <span className="menu-item-content">
-            <Settings size={16} /> Configuration & health
-          </span>
-        </Link>
+      <div className="account-menu-items" role="group">
         <button type="button" role="menuitem" onClick={signOutNow} className="layout-menu-item layout-signout">
           <span className="menu-item-content">
             <LogOut size={16} /> Sign out
           </span>
         </button>
       </div>
-    </div>
+    </RovingMenu>
   );
   return <div className="aegis-shell app-layout">
+    <SkipLink />
     <aside className="app-sidebar">
-      <div className="sidebar-brand"><BrandLogo to="/dashboard" size="md" /><span className="sidebar-version">SECURITY PLATFORM</span></div>
+      <div className="sidebar-brand"><BrandLogo to="/" size="md" subtitle="Security platform" /></div>
       <div className="relative w-full">
         <button
           type="button"
@@ -115,8 +166,11 @@ export default function Layout({ children }: { children?: React.ReactNode } = {}
           aria-expanded={openMenu === 'sidebar-workspace'}
           onClick={() => toggleMenu('sidebar-workspace')}
         >
-          <span className="workspace-icon"><Building2 size={17} /></span>
-          <span className="workspace-copy"><small>WORKSPACE</small><strong>{currentWorkspace?.name ?? 'Personal workspace'}</strong></span>
+          <span className="workspace-icon">{currentWorkspace ? <Building2 size={17} /> : <User size={17} />}</span>
+          <span className="workspace-copy">
+            <small>{currentWorkspace ? 'WORKPLACE' : 'PERSONAL'}</small>
+            <strong>{currentWorkspace?.name ?? 'Personal (Private)'}</strong>
+          </span>
           <ChevronDown size={16} className={openMenu === 'sidebar-workspace' ? 'rotate-180 transition-transform' : 'transition-transform'} />
         </button>
         {openMenu === 'sidebar-workspace' && (
@@ -126,7 +180,9 @@ export default function Layout({ children }: { children?: React.ReactNode } = {}
           </>
         )}
       </div>
-      <div className="sidebar-section-title">YOUR WORKSPACE</div>
+      <div className="sidebar-section-title">
+        {currentWorkspace ? `WORKPLACE · ${currentWorkspace.name.toUpperCase()}` : 'PERSONAL SPACE'}
+      </div>
       <nav aria-label="Primary" className="sidebar-nav">
         {navItems.map(({ to, label, exact, icon: Icon }) => (
           <NavLink
@@ -143,15 +199,21 @@ export default function Layout({ children }: { children?: React.ReactNode } = {}
           </NavLink>
         ))}
       </nav>
-      <div className="sidebar-tools-label">TOOLS</div>
-      <nav aria-label="Scan tools" className="sidebar-nav sidebar-tool-nav">
-        <NavLink to="/operation-scan" title="Operation scan" onClick={close} className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}><Activity size={18} strokeWidth={1.8} /><span>Operation scan</span></NavLink>
-        <NavLink to="/" title="Public API check" onClick={close} className="sidebar-link"><Globe size={18} strokeWidth={1.8} /><span>Public API check</span></NavLink>
-      </nav>
       <div className="sidebar-bottom">
-        <div className="sidebar-health"><span className="health-icon"><Activity size={17} /></span><span><strong>All systems operational</strong><small>Security services online</small></span><i /></div>
+        <div className="sidebar-health"><span className="health-icon" aria-hidden="true"><Activity size={17} /></span><span><strong>All systems operational</strong><small>Security services online</small></span><i aria-hidden="true" /></div>
         <div className="sidebar-user relative">
-          <div className="user-avatar">{avatarUrl ? <img src={avatarUrl} alt="" /> : initials || 'OP'}</div>
+          <div className="user-avatar">
+            {showAvatar ? (
+              <img
+                src={avatarUrl}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={() => setFailedAvatarUrl(avatarUrl ?? null)}
+              />
+            ) : (
+              initials || 'OP'
+            )}
+          </div>
           <div className="user-copy"><strong>{displayName}</strong><span>{user?.email}</span></div>
           <button
             type="button"
@@ -181,17 +243,30 @@ export default function Layout({ children }: { children?: React.ReactNode } = {}
           <span className="topbar-section">{sectionName}</span>
         </div>
         <div className="topbar-actions">
-          <span className="service-status"><i /> Services online</span>
+          <span className="hidden items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] text-muted sm:inline-flex">
+            {currentWorkspace ? (
+              <>
+                <Building2 size={12} className="text-forest" />
+                <span className="max-w-[140px] truncate text-ink">{currentWorkspace.name}</span>
+              </>
+            ) : (
+              <>
+                <User size={12} className="text-forest" />
+                <span className="text-ink">Personal</span>
+              </>
+            )}
+          </span>
+          <span className="service-status"><i aria-hidden="true" /> Services online</span>
           <div className="mobile-workspace-menu">
             <button
               type="button"
               className="mobile-menu-trigger"
-              aria-label="Switch workspace"
+              aria-label="Switch workplace"
               aria-haspopup="menu"
               aria-expanded={openMenu === 'topbar-workspace'}
               onClick={() => toggleMenu('topbar-workspace')}
             >
-              <Building2 size={17} />
+              {currentWorkspace ? <Building2 size={17} /> : <User size={17} />}
             </button>
             {openMenu === 'topbar-workspace' && (
               <>
@@ -211,7 +286,16 @@ export default function Layout({ children }: { children?: React.ReactNode } = {}
               aria-expanded={openMenu === 'topbar-account'}
               onClick={() => toggleMenu('topbar-account')}
             >
-              {avatarUrl ? <img src={avatarUrl} alt="" /> : initials || 'OP'}
+              {showAvatar ? (
+                <img
+                  src={avatarUrl}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={() => setFailedAvatarUrl(avatarUrl ?? null)}
+                />
+              ) : (
+                initials || 'OP'
+              )}
             </button>
             {openMenu === 'topbar-account' && (
               <>
